@@ -1,0 +1,74 @@
+//! Guardado automático: carpeta, nombre y "nunca sobrescribir" (spec §4.8).
+
+use std::path::{Path, PathBuf};
+
+use image::DynamicImage;
+
+use crate::config::Config;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StorageError {
+    #[error("no se pudo crear la carpeta de capturas «{0}»: {1}")]
+    CreateDir(PathBuf, String),
+    #[error("no se pudo escribir la captura «{0}»: {1}")]
+    Write(PathBuf, String),
+}
+
+/// Fecha/hora **local** descompuesta, para el nombre de archivo.
+/// La hora se obtiene en `platform::local_now_parts` (UTC como respaldo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DateTimeParts {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+/// Carpeta por defecto: Imágenes\Capturas de pantalla.
+pub fn default_image_dir() -> PathBuf {
+    match dirs::picture_dir() {
+        Some(pictures) => pictures.join("Capturas de pantalla"),
+        None => PathBuf::from("Capturas de pantalla"),
+    }
+}
+
+pub fn resolve_image_dir(config: &Config) -> PathBuf {
+    match &config.storage.image_dir {
+        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => default_image_dir(),
+    }
+}
+
+/// Ruta única `RustySnip_AAAA-MM-DD_HH-mm-ss.png`; si existe, sufijo `_2`, `_3`…
+/// Nunca devuelve una ruta que ya exista en disco.
+pub fn unique_png_path(dir: &Path, now: DateTimeParts) -> PathBuf {
+    let stem = format!(
+        "RustySnip_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        now.year, now.month, now.day, now.hour, now.minute, now.second
+    );
+    let mut candidate = dir.join(format!("{stem}.png"));
+    let mut suffix = 2u32;
+    while candidate.exists() {
+        candidate = dir.join(format!("{stem}_{suffix}.png"));
+        suffix = suffix.saturating_add(1);
+    }
+    candidate
+}
+
+/// Guarda la imagen como PNG en `dir` (creándola si hace falta) sin
+/// sobrescribir ninguna captura anterior.
+pub fn save_png(
+    image: &DynamicImage,
+    dir: &Path,
+    now: DateTimeParts,
+) -> Result<PathBuf, StorageError> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| StorageError::CreateDir(dir.to_path_buf(), e.to_string()))?;
+    let path = unique_png_path(dir, now);
+    image
+        .save(&path)
+        .map_err(|e| StorageError::Write(path.clone(), e.to_string()))?;
+    Ok(path)
+}

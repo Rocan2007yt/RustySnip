@@ -1,0 +1,133 @@
+//! Estado y lógica pura del overlay de selección (spec §3.3-3.4).
+//! El renderizado vive en `app.rs`; aquí solo hay conversiones y decisiones
+//! testeables sin ventana.
+
+use crate::config::Config;
+use crate::geometry::{LogicalPoint, LogicalRect, MonitorInfo, PhysicalPoint, PhysicalRect};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureMode {
+    #[default]
+    Rectangle,
+    Freeform,
+    Window,
+    Fullscreen,
+}
+
+impl CaptureMode {
+    pub fn from_config(config: &Config) -> Self {
+        match config.capture.default_mode.as_str() {
+            "freeform" => Self::Freeform,
+            "window" => Self::Window,
+            "fullscreen" => Self::Fullscreen,
+            _ => Self::Rectangle,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            CaptureMode::Rectangle => "rectangle",
+            CaptureMode::Freeform => "freeform",
+            CaptureMode::Window => "window",
+            CaptureMode::Fullscreen => "fullscreen",
+        }
+    }
+}
+
+/// Resultado confirmado por el usuario en el overlay.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfirmedSelection {
+    /// Rectángulo en píxeles físicos globales.
+    Rect(PhysicalRect),
+    /// Polígono de forma libre en píxeles físicos globales.
+    Polygon(Vec<PhysicalPoint>),
+}
+
+/// Estado de la selección en curso. Los puntos de arrastre son **lógicos y
+/// locales al viewport** donde empezó el arrastre; se convierten a físicos
+/// al confirmar (o en cada muestra, para la forma libre).
+#[derive(Debug, Default)]
+pub struct SelectionSession {
+    pub mode: CaptureMode,
+    /// Inicio del arrastre (rectángulo), coordenadas del viewport activo.
+    pub drag_start: Option<LogicalPoint>,
+    pub drag_current: Option<LogicalPoint>,
+    /// Puntos de la forma libre (viewport activo), en orden de dibujo.
+    pub freeform_local: Vec<LogicalPoint>,
+    /// Selección por teclado (viewport activo): origen y esquina opuesta.
+    pub keyboard_start: Option<LogicalPoint>,
+    pub keyboard_end: Option<LogicalPoint>,
+}
+
+impl SelectionSession {
+    pub fn new(mode: CaptureMode) -> Self {
+        Self {
+            mode,
+            ..Default::default()
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: CaptureMode) {
+        self.mode = mode;
+        self.clear_selection();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.drag_start = None;
+        self.drag_current = None;
+        self.freeform_local.clear();
+        self.keyboard_start = None;
+        self.keyboard_end = None;
+    }
+
+    /// Rectángulo lógico actual (arrastre o teclado), normalizado.
+    pub fn current_logical_rect(&self) -> Option<LogicalRect> {
+        let (a, b) = match (self.drag_start, self.drag_current) {
+            (Some(a), Some(b)) => (a, b),
+            _ => (self.keyboard_start?, self.keyboard_end?),
+        };
+        Some(LogicalRect::new(
+            a.x.min(b.x),
+            a.y.min(b.y),
+            (a.x - b.x).abs(),
+            (a.y - b.y).abs(),
+        ))
+    }
+}
+
+/// Ajusta el extremo de un arrastre para que el rectángulo sea cuadrado
+/// (Mayús durante el arrastre, spec §3.3).
+pub fn square_end(start: LogicalPoint, end: LogicalPoint) -> LogicalPoint {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let side = dx.abs().max(dy.abs());
+    LogicalPoint::new(
+        start.x + if dx < 0.0 { -side } else { side },
+        start.y + if dy < 0.0 { -side } else { side },
+    )
+}
+
+/// Convierte el rectángulo lógico local de un monitor a píxeles físicos
+/// globales, listo para recortar la imagen virtual.
+pub fn physical_rect_from_local(monitor: &MonitorInfo, rect: LogicalRect) -> PhysicalRect {
+    let a = LogicalPoint::new(rect.x, rect.y);
+    let b = LogicalPoint::new(rect.right(), rect.bottom());
+    monitor.physical_rect_from_local_points(a, b)
+}
+
+/// Convierte los puntos de la forma libre (lógicos locales) a píxeles
+/// físicos globales.
+pub fn physical_polygon_from_local(
+    monitor: &MonitorInfo,
+    points: &[LogicalPoint],
+) -> Vec<PhysicalPoint> {
+    points
+        .iter()
+        .map(|&p| monitor.physical_point_from_local(p))
+        .collect()
+}
+
+/// Tamaño mínimo aceptado: 2×2 px; un clic accidental no genera captura.
+pub fn is_usable_rect(rect: &PhysicalRect) -> bool {
+    rect.width >= 2 && rect.height >= 2
+}

@@ -1,0 +1,77 @@
+Implementa RustySnip, un clon funcional (con identidad propia) de la
+Herramienta Recortes de Windows, en Rust para Windows 10/11 x86_64.
+
+ANTES DE EMPEZAR
+1. Comprueba si en esta carpeta existe el archivo
+   especificacion-clon-herramienta-recortes-rust.md
+   - Si existe, cópialo a docs/especificacion.md y sigue esa especificación
+     como fuente de verdad.
+   - Si NO existe, para y dime que me falta ese archivo. No inventes la
+     especificación ni empieces el proyecto sin ella.
+2. Ejecuta git status. Si hay cambios sin commitear que no sean tuyos,
+   para y dímelo antes de tocar nada.
+
+ALCANCE DE ESTA PRIMERA ENTREGA
+Empieza SOLO por el Hito 0 (spike técnico) y el Hito 1 (MVP de captura)
+de la especificación:
+- App residente en la bandeja del sistema, instancia única.
+- Atajo global Ctrl+Shift+S configurable (Win+Shift+S está reservado por
+  Windows, no intentes sustituirlo con hooks invasivos).
+- Overlay con pantalla congelada: capturas ANTES de mostrar la selección,
+  para que el overlay no salga en la imagen y se puedan capturar menús
+  desplegables.
+- Modos: rectángulo, forma libre (PNG con transparencia fuera del
+  contorno), ventana y pantalla completa.
+- Multimonitor con coordenadas negativas y DPI distinto por monitor.
+- Cancelar con Esc o clic derecho, sin crear archivo ni tocar el
+  portapapeles.
+- Copiar automáticamente al portapapeles y guardado automático opcional
+  en Imágenes\Capturas de pantalla, sin sobrescribir archivos.
+- Retraso de captura de 0 a 5 segundos.
+- Ajustes persistentes en %APPDATA%\RustySnip\config.toml.
+- Interfaz en español, preparada para inglés.
+
+NO implementes todavía el editor, el OCR, el vídeo ni el GIF: son los
+hitos 2 a 4. Déjales hueco en la arquitectura, pero no los construyas.
+
+STACK
+Rust estable con toolchain MSVC, egui/eframe, xcap para captura fija,
+global-hotkey, tray-icon, arboard, image, serde + toml, rfd.
+Usa las últimas versiones estables compatibles entre sí y deja
+Cargo.lock generado. Todo local: sin cuentas, sin telemetría y sin
+subir capturas a internet.
+
+REGLAS
+- Si los viewports de eframe no permiten un overlay transparente siempre
+  encima con foco de teclado fiable, para y propón winit + egui-winit
+  antes de seguir. No lo resuelvas a la fuerza.
+- Coordenadas siempre en píxeles físicos; tipos separados para puntos
+  lógicos y físicos, con tests de conversión y de monitores con
+  coordenadas negativas.
+- Sin unwrap()/expect() en rutas de usuario: los errores se explican en
+  la app o se registran, nunca tumban el proceso en silencio.
+- No uses el nombre, el icono ni recursos gráficos de Microsoft:
+  identidad visual propia.
+- cargo fmt, cargo clippy -- -D warnings y cargo test en verde antes de
+  darlo por terminado.
+- No hagas commit ni push sin que te lo diga.
+
+AL TERMINAR, DIME
+1. Cómo probarlo paso a paso en mi PC (comando exacto y qué debería ver).
+2. Si el recorte se pega bien en Paint y en Discord.
+3. Qué limitaciones has encontrado (HDR, juegos a pantalla completa,
+   ventanas de procesos elevados) y si están documentadas en el README.
+4. Qué queda pendiente del siguiente hito, sin implementarlo todavía.
+
+IDENTIDAD VISUAL (pack ya diseñado, no la rediseñes)
+En esta carpeta tienes el pack de iconos de RustySnip con la estética
+familiar: oscuro glossy, naranja con glow y rayo de velocidad.
+- Copia a assets/ del repo: rusty-snip-logo.png,
+  rusty-snip-logo-transparente.png, rusty-snip-simbolo-sin-fondo.png,
+  rusty-snip.ico, rusty-snip-banner.png y la carpeta iconos/.
+- El .exe debe llevar rusty-snip.ico incrustado (build.rs con winres o
+  embed-resource) y la ventana/bandeja usarán los PNG de iconos/
+  (tray naranja o blanco según el tema de Windows).
+- Pon rusty-snip-banner.png arriba del README. La social preview de
+  GitHub (rusty-snip-github-social.png, 1280x640) se sube a mano en
+  Settings del repo: recuérdamelo, no se puede hacer por commit.
