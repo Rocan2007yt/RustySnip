@@ -129,7 +129,8 @@ pub fn export_gif(mp4_path: &Path, gif_path: &Path) -> Result<(), String> {
     // El decoder puede entregar el tamaño codificado (p. ej. 384 macroblock)
     // mayor que el visible (360): el tamaño de presentación real está en el
     // tkhd del MP4. Se recorta la esquina superior izquierda a ese tamaño.
-    let (display_w, display_h) = display_size_from_mp4(mp4_path).unwrap_or((src_w, src_h));
+    let (display_w, display_h) =
+        crate::capture::display_size_from_mp4(mp4_path).unwrap_or((src_w, src_h));
     let crop_w = display_w.min(src_w).max(1);
     let crop_h = display_h.min(src_h).max(1);
     let stride = match unsafe { actual_type.GetUINT32(&MF_MT_DEFAULT_STRIDE) } {
@@ -216,92 +217,6 @@ fn resize_for_gif(image: RgbaImage) -> RgbaImage {
     DynamicImage::ImageRgba8(image)
         .resize(GIF_MAX_WIDTH, new_h, image::imageops::FilterType::Triangle)
         .to_rgba8()
-}
-
-/// Tamaño de presentación (tkhd) del primer track de vídeo del MP4:
-/// lo visible, sin el relleno por macroblocks del tamaño codificado.
-fn display_size_from_mp4(path: &Path) -> Option<(u32, u32)> {
-    use std::io::{Read, Seek, SeekFrom};
-
-    fn read_box_header(file: &mut File, start: u64, end: u64) -> Option<(String, u64, u64)> {
-        if start + 8 > end {
-            return None;
-        }
-        file.seek(SeekFrom::Start(start)).ok()?;
-        let mut head = [0u8; 8];
-        file.read_exact(&mut head).ok()?;
-        let size32 = u32::from_be_bytes(head[0..4].try_into().ok()?);
-        let typ = String::from_utf8_lossy(&head[4..8]).into_owned();
-        let (size, header) = if size32 == 1 {
-            let mut ext = [0u8; 8];
-            file.read_exact(&mut ext).ok()?;
-            (u64::from_be_bytes(ext), 16u64)
-        } else if size32 == 0 {
-            (end - start, 8u64)
-        } else {
-            (u64::from(size32), 8u64)
-        };
-        if size < header {
-            return None;
-        }
-        Some((typ, start + header, (start + size).min(end)))
-    }
-
-    let mut file = File::open(path).ok()?;
-    let file_len = file.metadata().ok()?.len();
-
-    // Nivel superior: buscar moov.
-    let (moov_start, moov_end) = {
-        let mut pos = 0u64;
-        let mut found = None;
-        while let Some((typ, content, box_end)) = read_box_header(&mut file, pos, file_len) {
-            if typ == "moov" {
-                found = Some((content, box_end));
-                break;
-            }
-            pos = box_end;
-        }
-        found?
-    };
-
-    // Dentro de moov: cada trak, buscando su tkhd.
-    let mut pos = moov_start;
-    while let Some((typ, content, box_end)) = read_box_header(&mut file, pos, moov_end) {
-        if typ == "trak" {
-            let mut inner = content;
-            while let Some((inner_typ, inner_content, inner_end)) =
-                read_box_header(&mut file, inner, box_end)
-            {
-                if inner_typ == "tkhd" && inner_end > inner_content + 4 {
-                    file.seek(SeekFrom::Start(inner_content)).ok()?;
-                    let mut version = [0u8; 1];
-                    file.read_exact(&mut version).ok()?;
-                    // Ancho/alto (16.16) tras: versión/flags(4) + campos
-                    // previos (84 en v1, 72 en v0 desde el contenido).
-                    let width_at = inner_content + 4 + if version[0] == 1 { 84 } else { 72 };
-                    if width_at + 8 <= inner_end {
-                        file.seek(SeekFrom::Start(width_at)).ok()?;
-                        let mut dims = [0u8; 8];
-                        file.read_exact(&mut dims).ok()?;
-                        let w = u32::from_be_bytes(dims[0..4].try_into().ok()?) >> 16;
-                        let h = u32::from_be_bytes(dims[4..8].try_into().ok()?) >> 16;
-                        if w > 0 && h > 0 {
-                            return Some((w, h));
-                        }
-                    }
-                }
-                inner = inner_end;
-                if inner >= box_end {
-                    break;
-                }
-            }
-        }
-        pos = box_end;
-        if pos >= moov_end {
-            break;
-        }
-    }
-    None
 }
 
 /// Convierte un sample NV12 de MediaFoundation a `RgbaImage`

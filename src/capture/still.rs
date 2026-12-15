@@ -50,6 +50,20 @@ impl XcapStillCapture {
 }
 
 /// Atajo funcional usado por la app.
+///
+/// En Linux/Wayland, `xcap` (vía libwayshot) puede entrar en pánico en
+/// compositores no soportados en vez de devolver error: se captura el
+/// pánico y se convierte en un error claro, nunca un crash.
 pub fn capture_all_monitors() -> Result<Vec<MonitorCapture>, CaptureError> {
-    XcapStillCapture.capture_monitors()
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        XcapStillCapture.capture_monitors()
+    }));
+    match result {
+        Ok(inner) => inner,
+        Err(_) => Err(CaptureError::Backend(
+            "la captura de pantalla no es compatible con este servidor gráfico \
+             (Wayland) en esta versión; prueba en una sesión X11/XWayland"
+                .to_string(),
+        )),
+    }
 }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RustySnip
+Comment=Herramienta de capturas de pantalla local (clone funcional de Recortes)
+Exec=rustysnip
+Icon=rustysnip
+Categories=Graphics;Utility;
+Terminal=false
+StartupWMClass=rustysnip

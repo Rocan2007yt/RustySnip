@@ -594,6 +594,11 @@ fn text_font() -> Option<&'static FontArc> {
                 r"C:\Windows\Fonts\segoeui.ttf",
                 r"C:\Windows\Fonts\arial.ttf",
                 r"C:\Windows\Fonts\tahoma.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/Library/Fonts/Arial.ttf",
             ])
         })
         .as_ref()
@@ -601,7 +606,13 @@ fn text_font() -> Option<&'static FontArc> {
 
 fn emoji_font() -> Option<&'static FontArc> {
     EMOJI_FONT
-        .get_or_init(|| load_font_from(&[r"C:\Windows\Fonts\seguiemj.ttf"]))
+        .get_or_init(|| {
+            load_font_from(&[
+                r"C:\Windows\Fonts\seguiemj.ttf",
+                "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+                "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+            ])
+        })
         .as_ref()
         .or_else(text_font)
 }

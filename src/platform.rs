@@ -1,20 +1,33 @@
-//! Plataforma Windows aislada (spec §4.3): instancia única, mensajes,
-//! tema claro/oscuro de la barra de tareas y hora local.
-//! Todo el `unsafe` de Win32 de la app vive aquí, con comentarios.
-
-use windows::Win32::Foundation::HANDLE;
+//! Plataforma aislada por sistema operativo (spec §4.3): instancia única,
+//! mensajes, tema de la bandeja, hora local, apertura de archivos y
+//! inicio automático. Todo el `unsafe` de Win32 vive en la sección Windows.
 
 use crate::storage::DateTimeParts;
 
-/// Guarda del mutex de instancia única: mientras viva, no hay otra copia.
+/// Guarda de instancia única: mientras viva, no hay otra copia.
+#[cfg(windows)]
 pub struct SingleInstanceGuard {
-    handle: HANDLE,
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(not(windows))]
+pub struct SingleInstanceGuard {
+    #[allow(dead_code)]
+    listener: std::os::unix::net::UnixListener,
+    sock_path: std::path::PathBuf,
 }
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
-        // Cerrar el handle libera el mutex al salir (también al terminar el proceso).
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle) };
+        #[cfg(windows)]
+        {
+            // Cerrar el handle libera el mutex al salir (también al terminar el proceso).
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle) };
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::fs::remove_file(&self.sock_path);
+        }
     }
 }
 
@@ -24,6 +37,7 @@ pub enum InstanceState {
 }
 
 /// Mutex con nombre en el espacio de sesión (`Local\...`).
+#[cfg(windows)]
 pub fn acquire_single_instance() -> Result<InstanceState, String> {
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::PCWSTR;
@@ -41,7 +55,34 @@ pub fn acquire_single_instance() -> Result<InstanceState, String> {
     Ok(InstanceState::First(SingleInstanceGuard { handle }))
 }
 
+/// Instancia única en Unix: socket local en el directorio de configuración.
+/// Si se puede conectar al socket, otra instancia está viva; si no, se
+/// limpia el resto y se enlaza este proceso.
+#[cfg(not(windows))]
+pub fn acquire_single_instance() -> Result<InstanceState, String> {
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let dir = crate::config::Config::config_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("sin directorio de configuración: {e}"))?;
+    let sock_path = dir.join("instance.sock");
+    if sock_path.exists() {
+        match UnixStream::connect(&sock_path) {
+            Ok(_) => return Ok(InstanceState::AlreadyRunning),
+            Err(_) => {
+                let _ = std::fs::remove_file(&sock_path);
+            }
+        }
+    }
+    let listener = UnixListener::bind(&sock_path)
+        .map_err(|e| format!("no se pudo reservar la instancia única: {e}"))?;
+    Ok(InstanceState::First(SingleInstanceGuard {
+        listener,
+        sock_path,
+    }))
+}
+
 /// Mensaje nativo sencillo (para "ya hay una instancia" y errores al arrancar).
+#[cfg(windows)]
 pub fn show_message(text: &str, title: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
     use windows::core::PCWSTR;
@@ -59,8 +100,18 @@ pub fn show_message(text: &str, title: &str) {
     }
 }
 
-/// ¿La barra de tareas/tema de apps de Windows está en modo claro?
-/// Lee `AppsUseLightTheme` de HKCU\...\Themes\Personalize. `None` si falla.
+/// Fuera de Windows no hay diálogo nativo sencillo sin crates extra:
+/// se registra y se muestra por stderr (la bandeja ya comunica el estado).
+#[cfg(not(windows))]
+pub fn show_message(text: &str, title: &str) {
+    tracing::error!("{title}: {text}");
+    eprintln!("{title}: {text}");
+}
+
+/// ¿La barra de tareas/tema de apps está en modo claro?
+/// Windows: `AppsUseLightTheme` de HKCU\...\Themes\Personalize. `None` si falla.
+/// Otros sistemas: icono naranja por defecto (`Some(true)`).
+#[cfg(windows)]
 pub fn windows_uses_light_theme() -> Option<bool> {
     use windows::Win32::Foundation::WIN32_ERROR;
     use windows::Win32::System::Registry::{
@@ -108,20 +159,29 @@ pub fn windows_uses_light_theme() -> Option<bool> {
     Some(dword != 0)
 }
 
-/// Hora local actual (para el nombre de archivo). UTC como respaldo.
-pub fn local_now_parts() -> DateTimeParts {
-    use windows::Win32::System::SystemInformation::GetLocalTime;
+#[cfg(not(windows))]
+pub fn windows_uses_light_theme() -> Option<bool> {
+    Some(true)
+}
 
-    let st = unsafe { GetLocalTime() };
-    if st.wYear > 0 {
-        return DateTimeParts {
-            year: st.wYear as i32,
-            month: st.wMonth as u32,
-            day: st.wDay as u32,
-            hour: st.wHour as u32,
-            minute: st.wMinute as u32,
-            second: st.wSecond as u32,
-        };
+/// Hora local actual (para el nombre de archivo). UTC como respaldo
+/// (en Unix se usa directamente el cálculo UTC).
+pub fn local_now_parts() -> DateTimeParts {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+
+        let st = unsafe { GetLocalTime() };
+        if st.wYear > 0 {
+            return DateTimeParts {
+                year: st.wYear as i32,
+                month: st.wMonth as u32,
+                day: st.wDay as u32,
+                hour: st.wHour as u32,
+                minute: st.wMinute as u32,
+                second: st.wSecond as u32,
+            };
+        }
     }
     utc_now_parts()
 }
@@ -159,7 +219,8 @@ fn utc_now_parts() -> DateTimeParts {
     }
 }
 
-/// Abre un archivo con la aplicación asociada de Windows (ShellExecute).
+/// Abre un archivo con la aplicación asociada del sistema.
+#[cfg(windows)]
 pub fn open_with_default_app(path: &std::path::Path) {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -184,7 +245,17 @@ pub fn open_with_default_app(path: &std::path::Path) {
     }
 }
 
-/// Abre el Explorador con el archivo seleccionado.
+#[cfg(not(windows))]
+pub fn open_with_default_app(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+    let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
+/// Abre el explorador de archivos con el archivo seleccionado.
+#[cfg(windows)]
 pub fn open_containing_folder(path: &std::path::Path) {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -211,11 +282,35 @@ pub fn open_containing_folder(path: &std::path::Path) {
     }
 }
 
+#[cfg(not(windows))]
+pub fn open_containing_folder(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Inicio automático con el sistema (por usuario, sin administrador)
+// ---------------------------------------------------------------------------
+
 /// Clave de inicio automático de Windows (usuario actual, sin admin).
+#[cfg(windows)]
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
 const RUN_VALUE: &str = "RustySnip";
 
-/// ¿Está RustySnip en el inicio automático de Windows (HKCU\...\Run)?
+/// ¿Está RustySnip en el inicio automático del sistema?
+#[cfg(windows)]
 pub fn auto_start_enabled() -> bool {
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
@@ -255,8 +350,13 @@ pub fn auto_start_enabled() -> bool {
     status == windows::Win32::Foundation::WIN32_ERROR(0) && size > 2
 }
 
-/// Activa o desactiva el inicio automático con Windows escribiendo en
-/// `HKCU\...\Run` (sin administrador, por usuario).
+#[cfg(not(windows))]
+pub fn auto_start_enabled() -> bool {
+    auto_start_path().is_some_and(|path| path.exists())
+}
+
+/// Activa o desactiva el inicio automático con el sistema.
+#[cfg(windows)]
 pub fn set_auto_start(enabled: bool) -> Result<(), String> {
     use windows::Win32::Foundation::WIN32_ERROR;
     use windows::Win32::System::Registry::{
@@ -316,9 +416,73 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
     result
 }
 
+/// Ruta del artefacto de inicio automático en Unix (LaunchAgent / .desktop).
+#[cfg(not(windows))]
+fn auto_start_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        dirs::home_dir().map(|home| home.join("Library/LaunchAgents/com.rustysnip.app.plist"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        dirs::config_dir().map(|config| config.join("autostart/rustysnip.desktop"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_auto_start(enabled: bool) -> Result<(), String> {
+    let Some(path) = auto_start_path() else {
+        return Err("no se pudo localizar la carpeta de inicio del usuario".to_string());
+    };
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("no se pudo localizar el ejecutable: {e}"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("no se pudo crear la carpeta de inicio: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        let content = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n<key>Label</key><string>com.rustysnip.app</string>\n<key>ProgramArguments</key>\n<array><string>{}</string></array>\n<key>RunAtLoad</key><true/>\n</dict>\n</plist>\n",
+            exe.display()
+        );
+        #[cfg(not(target_os = "macos"))]
+        let content = format!(
+            "[Desktop Entry]\nType=Application\nName=RustySnip\nComment=Capturas de pantalla con RustySnip\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\nHidden=false\nNoDisplay=false\n",
+            exe.display()
+        );
+        std::fs::write(&path, content)
+            .map_err(|e| format!("no se pudo escribir el inicio automático: {e}"))?;
+        // Best effort: registrar el agente en launchd (macOS).
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("launchctl")
+                .arg("load")
+                .arg(&path)
+                .status();
+        }
+        Ok(())
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("launchctl")
+                .arg("unload")
+                .arg(&path)
+                .status();
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("no se pudo quitar el inicio automático: {e}")),
+        }
+    }
+}
+
 /// Excluye (o readmite) una ventana de la captura de pantalla con
 /// `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`: la barra de
 /// grabación no debe aparecer en el vídeo aunque se solape con la región.
+/// Solo Windows; en otros sistemas es un no-op.
+#[cfg(windows)]
 pub fn set_exclude_from_capture(hwnd: isize, exclude: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -333,3 +497,6 @@ pub fn set_exclude_from_capture(hwnd: isize, exclude: bool) {
     // SAFETY: `hwnd` lo aporta la ventana raíz de eframe, viva durante la llamada.
     let _ = unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut std::ffi::c_void), affinity) };
 }
+
+#[cfg(not(windows))]
+pub fn set_exclude_from_capture(_hwnd: isize, _exclude: bool) {}

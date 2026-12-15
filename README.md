@@ -4,7 +4,7 @@
 
 # RustySnip
 
-Capturas de pantalla locales para Windows 10/11 (x86_64), en Rust. Un clon
+Capturas de pantalla locales para Windows 10/11, macOS y Linux (x86_64), en Rust. Un clon
 **funcional** de la Herramienta Recortes —con identidad visual propia— que vive
 en la bandeja del sistema: congela la pantalla, recortas, y el resultado se
 copia al portapapeles (y se guarda en disco si quieres).
@@ -12,9 +12,9 @@ copia al portapapeles (y se guarda en disco si quieres).
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
 > **Estado: Hitos 0–5 implementados** (captura, editor, OCR/extras, vídeo/GIF
-> y distribución local). La especificación completa está en
-> [`docs/especificacion.md`](docs/especificacion.md). La publicación en GitHub
-> (release + social preview) se hace a mano desde la web del repo.
+> y distribución local) + **v0.2 multiplataforma** (Windows, macOS y Linux).
+> La especificación completa está en [`docs/especificacion.md`](docs/especificacion.md).
+> La publicación en GitHub (release + social preview) se hace a mano desde la web del repo.
 
 ## Qué hace esta versión
 
@@ -212,6 +212,23 @@ Salida en `dist\` (no versionada):
   `RustySnip-Setup.exe` desde `installer\RustySnip.iss`.
 - `SHA256SUMS.txt` — hashes SHA-256 de los artefactos, para subirlos junto al release.
 
+**macOS y Linux (v0.2):** los paquetes se compilan en GitHub Actions
+(`.github/workflows/build.yml`, solo compilar):
+
+- `RustySnip-<versión>-macos.zip` — `RustySnip.app` (firma ad-hoc, sin
+  notarizar: la primera apertura es con clic derecho → *Abrir*). Requiere
+  conceder el permiso de **grabación de pantalla** a RustySnip en
+  *Ajustes del Sistema → Privacidad y seguridad*.
+- `RustySnip-<versión>-linux-x86_64.AppImage` — ejecutable para casi todas
+  las distros modernas (glibc ≥ 2.39, p. ej. Ubuntu 24.04+; necesita FUSE o
+  `--appimage-extract-and-run`).
+- `RustySnip-<versión>-linux-x64.tar.gz` — binario + `.desktop` + icono.
+
+En macOS/Linux el alcance v0.2 es captura + editor + portapapeles + bandeja;
+el vídeo usa otro encoder (ffmpeg), el OCR usa Tesseract del sistema o
+empaquetado (si falta, la app avisa y sigue), y el audio del sistema en
+macOS no está disponible por API pública (el micrófono sí).
+
 **Publicar en GitHub (manual):** crear el tag/release desde la web, subir los
 ZIP de `dist\` + `SHA256SUMS.txt`, y fijar la imagen de social preview
 (`rusty-snip-github-social.png`, 1280×640) en *Settings → General → Social
@@ -235,6 +252,13 @@ certificado de código, SmartScreen puede mostrar una advertencia la primera vez
   DXGI sintéticas no siempre se aprecia; si al arrastrar con el ratón real no
   lo ves, dímelo (la captura en sí es correcta: el oscurecimiento y el
   resultado al soltar funcionan).
+- **macOS**: sin notarizar (Gatekeeper avisará la primera vez) y requiere el
+  permiso de grabación de pantalla de macOS. El audio del sistema no está
+  disponible por API pública en macOS (el micrófono sí).
+- **Linux**: la captura en Wayland depende del compositor/portal (en algunos
+  entornos con `xcap`/PipeWire puede fallar con aviso claro; en X11/XWayland
+  funciona). La bandeja en GNOME puede requerir la extensión AppIndicator.
+  Los binarios Linux están compilados contra glibc ≥ 2.39 (Ubuntu 24.04+).
 - **Barra de modos**: se muestra en el monitor principal; en el resto de monitores
   puedes cambiar de modo con las teclas `R`/`L`/`V`/`P`.
 - **Forma libre (visual)**: durante el dibujo la zona interior se ve oscurecida

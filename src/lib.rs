@@ -15,7 +15,14 @@ pub mod geometry;
 pub mod hotkeys;
 pub mod i18n;
 pub mod image_ops;
-pub mod ocr;
+#[cfg(not(windows))]
+pub mod ocr_unix;
+#[cfg(windows)]
+pub mod ocr_windows;
+#[cfg(not(windows))]
+pub use ocr_unix as ocr;
+#[cfg(windows)]
+pub use ocr_windows as ocr;
 pub mod overlay;
 pub mod platform;
 pub mod recorder_ui;
