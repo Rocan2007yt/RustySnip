@@ -11,9 +11,9 @@ copia al portapapeles (y se guarda en disco si quieres).
 
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
-> **Estado: Hito 3 (OCR y extras) implementado.** La especificación completa está en
-> [`docs/especificacion.md`](docs/especificacion.md). El vídeo/GIF (Hito 4)
-> está reservado en la arquitectura, pero **todavía no está construido**.
+> **Estado: Hitos 0–4 implementados** (captura, editor, OCR/extras y vídeo/GIF).
+> La especificación completa está en [`docs/especificacion.md`](docs/especificacion.md).
+> El siguiente paso sería el Hito 5 (pulido y distribución).
 
 ## Qué hace esta versión
 
@@ -57,6 +57,14 @@ Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu 
 - **Historial de recientes opcional** (Ajustes): guarda las últimas 50
   capturas en `%APPDATA%\RustySnip\` y las lista con miniaturas en Ajustes
   para reabrirlas en el editor.
+- **Grabación de vídeo** (`Ctrl+Shift+R` o menú *Grabar vídeo…*): elige una
+  región (rectángulo/ventana/pantalla) y se graba en MP4 H.264 + AAC con
+  Windows Graphics Capture. Barra de control flotante —excluida de la propia
+  grabación— con pausar/reanudar (el reloj excluye las pausas), detener,
+  descartar, temporizador, micrófono y audio del sistema (WASAPI, mezclados
+  a 48 kHz). Tras detener se abre una **vista previa** (miniatura, reproducir,
+  guardar como, copiar ruta, abrir carpeta, descartar) desde la que puedes
+  **exportar un GIF de los primeros 30 segundos** (12 fps, máx. 640 px).
 
 ### Controles durante la selección
 
@@ -116,12 +124,20 @@ Qué deberías ver:
    cursor sobre algo de color (verás HEX/RGB/HSL; clic copia el HEX). Pulsa
    `M`, arrastra un rectángulo y dibuja encima; `Enter` confirma la captura
    ya marcada.
-8. Doble clic en el icono de la bandeja → Ajustes: cambia los atajos (captura
-   y OCR), el retraso (0–5 s), los interruptores de copiar/guardar/abrir
-   editor/historial, el modo por defecto y la carpeta. Si activas el
-   historial, verás las *Recientes* con miniaturas al final de Ajustes.
-   *Guardar ajustes* escribe `%APPDATA%\RustySnip\config.toml`.
-9. Abrir RustySnip por segunda vez muestra un aviso de instancia ya en ejecución.
+8. **Vídeo:** `Ctrl+Shift+R` (o *Grabar vídeo…* en la bandeja) → arrastra la
+   región → la barra de control muestra el tiempo y los frames. Pausa unos
+   segundos y reanuda si quieres probar que el reloj no avanza en pausa;
+   activa *Audio del sistema* (y *Micrófono* si quieres) antes o durante.
+   *Detener* abre la vista previa: *Reproducir* comprueba el MP4 en tu
+   reproductor, y *Exportar GIF (30 s)* genera el GIF junto al vídeo.
+   `Esc` durante la grabación detiene y descarta.
+9. Doble clic en el icono de la bandeja → Ajustes: cambia los atajos (captura,
+   OCR y grabación), el retraso (0–5 s), los interruptores de
+   copiar/guardar/abrir editor/historial, los fps y el audio por defecto, el
+   modo y las carpetas. Si activas el historial, verás las *Recientes* con
+   miniaturas al final de Ajustes. *Guardar ajustes* escribe
+   `%APPDATA%\RustySnip\config.toml`.
+10. Abrir RustySnip por segunda vez muestra un aviso de instancia ya en ejecución.
    Para salir, usa *Salir* en el menú de la bandeja.
 
 Comprobaciones de desarrollo:
@@ -138,7 +154,7 @@ cargo build --release
 ```toml
 [hotkeys]
 capture_image = "Ctrl+Shift+S"
-record_video  = "Ctrl+Shift+R"   # Hito 4: reservado, aún no se registra
+record_video  = "Ctrl+Shift+R"   # grabación de vídeo
 ocr_region    = "Ctrl+Shift+T"   # OCR directo de una zona
 
 [capture]
@@ -154,8 +170,8 @@ fullscreen_scope = "current_monitor"
 image_format = "png"
 # image_dir = "D:\\Capturas"
 
-[video]                          # Hito 4
-fps = 30
+[video]
+fps = 30                       # 15 | 30 | 60
 microphone = false
 system_audio = false
 
@@ -204,6 +220,15 @@ Ajustes. Los registros (sin capturas ni textos) quedan en
 - **Marcado rápido**: solo está disponible en modo rectángulo.
 - **Historial**: desactivado por defecto; si lo activas guarda copias locales
   en `%APPDATA%\RustySnip\history\` (máx. 50 referencias en `history.toml`).
+- **Vídeo — región**: la grabación se recorta al monitor elegido (una región
+  que cruce varios monitores se limita al que tenga mayor solape) y a
+  dimensiones pares (H.264).
+- **Vídeo — barra de control**: se excluye de la captura con
+  `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+); en sistemas anteriores o si
+  Windows lo rechaza, la barra podría salir en el vídeo cuando se solape.
+- **Vídeo/GIF**: sin audio solo hay pista de vídeo; el GIF es de los primeros
+  30 s, a 12 fps y máximo 640 px de ancho. Los juegos a pantalla completa
+  exclusiva pueden grabarse en negro (misma limitación que en captura fija).
 
 ## Arquitectura en una frase
 

@@ -45,17 +45,41 @@ pub fn resolve_image_dir(config: &Config) -> PathBuf {
 /// Ruta única `RustySnip_AAAA-MM-DD_HH-mm-ss.png`; si existe, sufijo `_2`, `_3`…
 /// Nunca devuelve una ruta que ya exista en disco.
 pub fn unique_png_path(dir: &Path, now: DateTimeParts) -> PathBuf {
+    unique_path_with_ext(dir, now, "png")
+}
+
+/// Como `unique_png_path` pero para cualquier extensión (mp4, gif…).
+pub fn unique_media_path(dir: &Path, now: DateTimeParts, ext: &str) -> PathBuf {
+    unique_path_with_ext(dir, now, ext)
+}
+
+fn unique_path_with_ext(dir: &Path, now: DateTimeParts, ext: &str) -> PathBuf {
     let stem = format!(
         "RustySnip_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
         now.year, now.month, now.day, now.hour, now.minute, now.second
     );
-    let mut candidate = dir.join(format!("{stem}.png"));
+    let mut candidate = dir.join(format!("{stem}.{ext}"));
     let mut suffix = 2u32;
     while candidate.exists() {
-        candidate = dir.join(format!("{stem}_{suffix}.png"));
+        candidate = dir.join(format!("{stem}_{suffix}.{ext}"));
         suffix = suffix.saturating_add(1);
     }
     candidate
+}
+
+/// Carpeta por defecto de vídeos: Vídeos\Grabaciones de pantalla.
+pub fn default_video_dir() -> PathBuf {
+    match dirs::video_dir() {
+        Some(videos) => videos.join("Grabaciones de pantalla"),
+        None => PathBuf::from("Grabaciones de pantalla"),
+    }
+}
+
+pub fn resolve_video_dir(config: &Config) -> PathBuf {
+    match &config.storage.video_dir {
+        Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => default_video_dir(),
+    }
 }
 
 /// Guarda la imagen como PNG en `dir` (creándola si hace falta) sin

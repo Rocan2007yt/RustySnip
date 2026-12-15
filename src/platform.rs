@@ -158,3 +158,73 @@ fn utc_now_parts() -> DateTimeParts {
         second,
     }
 }
+
+/// Abre un archivo con la aplicación asociada de Windows (ShellExecute).
+pub fn open_with_default_app(path: &std::path::Path) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let file_w: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let op_w: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: cadenas wide terminadas en NUL durante la llamada.
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            PCWSTR(op_w.as_ptr()),
+            PCWSTR(file_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Abre el Explorador con el archivo seleccionado.
+pub fn open_containing_folder(path: &std::path::Path) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::PCWSTR;
+
+    let params_w: Vec<u16> = format!("/select,\"{}\"", path.display())
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let explorer_w: Vec<u16> = "explorer.exe"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: cadenas wide terminadas en NUL durante la llamada.
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(explorer_w.as_ptr()),
+            PCWSTR(params_w.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Excluye (o readmite) una ventana de la captura de pantalla con
+/// `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`: la barra de
+/// grabación no debe aparecer en el vídeo aunque se solape con la región.
+pub fn set_exclude_from_capture(hwnd: isize, exclude: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+
+    let affinity = if exclude {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: `hwnd` lo aporta la ventana raíz de eframe, viva durante la llamada.
+    let _ = unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut std::ffi::c_void), affinity) };
+}

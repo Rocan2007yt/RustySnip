@@ -61,6 +61,9 @@ pub struct StorageCfg {
     /// `None` = carpeta por defecto (Imágenes\Capturas de pantalla).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_dir: Option<String>,
+    /// `None` = carpeta por defecto (Vídeos\Grabaciones de pantalla).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_dir: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,6 +101,7 @@ impl Default for Config {
             storage: StorageCfg {
                 image_format: "png".to_string(),
                 image_dir: None,
+                video_dir: None,
             },
             video: VideoCfg {
                 fps: 30,
@@ -175,6 +179,15 @@ impl Config {
         }
         if crate::hotkeys::parse_hotkey(&self.hotkeys.capture_image).is_err() {
             self.hotkeys.capture_image = DEFAULT_CAPTURE_HOTKEY.to_string();
+        }
+        if crate::hotkeys::parse_hotkey(&self.hotkeys.ocr_region).is_err() {
+            self.hotkeys.ocr_region = "Ctrl+Shift+T".to_string();
+        }
+        if crate::hotkeys::parse_hotkey(&self.hotkeys.record_video).is_err() {
+            self.hotkeys.record_video = "Ctrl+Shift+R".to_string();
+        }
+        if !matches!(self.video.fps, 15 | 30 | 60) {
+            self.video.fps = 30;
         }
     }
 }

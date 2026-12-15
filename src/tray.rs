@@ -12,6 +12,7 @@ use tray_icon::{
 use crate::i18n::Strings;
 
 pub const MENU_CAPTURE: &str = "capture";
+pub const MENU_RECORD: &str = "record";
 pub const MENU_OCR: &str = "ocr";
 pub const MENU_RECENT: &str = "recent";
 pub const MENU_SETTINGS: &str = "settings";
@@ -56,12 +57,15 @@ pub fn build_tray(
 
     let menu = Menu::new();
     let capture_item = MenuItem::with_id(MENU_CAPTURE, texts.new_capture, true, None);
+    let record_item = MenuItem::with_id(MENU_RECORD, texts.record_video, true, None);
     let ocr_item = MenuItem::with_id(MENU_OCR, texts.ocr_direct, true, None);
     let recent_item = MenuItem::with_id(MENU_RECENT, texts.history_title, true, None);
     let settings_item = MenuItem::with_id(MENU_SETTINGS, texts.settings, true, None);
     let separator = PredefinedMenuItem::separator();
     let quit_item = MenuItem::with_id(MENU_QUIT, texts.exit, true, None);
     menu.append(&capture_item)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
+    menu.append(&record_item)
         .map_err(|e| TrayError::Build(e.to_string()))?;
     menu.append(&ocr_item)
         .map_err(|e| TrayError::Build(e.to_string()))?;

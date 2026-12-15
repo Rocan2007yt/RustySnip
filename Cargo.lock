@@ -2916,7 +2916,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4195,6 +4195,7 @@ dependencies = [
  "global-hotkey",
  "image",
  "pollster",
+ "raw-window-handle",
  "rfd",
  "serde",
  "thiserror 2.0.21",
@@ -4204,6 +4205,8 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "windows 0.101.0",
+ "windows-capture",
+ "winit",
  "winres",
  "xcap",
 ]
@@ -5557,6 +5560,19 @@ dependencies = [
  "windows-numerics 0.101.0",
  "windows-reference",
  "windows-time",
+]
+
+[[package]]
+name = "windows-capture"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09046acbe9b6d039cde50e8c8178d95bb0f9b33ed7feccc4465dadc5404b31b4"
+dependencies = [
+ "parking_lot",
+ "rayon",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-future 0.3.2",
 ]
 
 [[package]]

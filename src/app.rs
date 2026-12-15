@@ -17,7 +17,12 @@ use image::RgbaImage;
 use tray_icon::{MouseButton, TrayIconEvent, menu::MenuEvent};
 
 use crate::annotations::{Annotation, ShapeKind, rasterize};
-use crate::capture::{MonitorCapture, WindowInfo, capture_all_monitors, list_windows, window_at};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use crate::capture::{
+    MonitorCapture, RecordingSettings, RegionRecorder, RegionRequest, WindowInfo,
+    capture_all_monitors, gif::export_gif, list_windows, window_at,
+};
 use crate::clipboard;
 use crate::config::Config;
 use crate::editor::{ActiveDraw, EMOJI_PRESETS, EditorState, Tool};
@@ -31,9 +36,12 @@ use crate::overlay::{
     physical_rect_from_local, rgb_to_hsl, square_end,
 };
 use crate::platform;
-use crate::storage::{DateTimeParts, RecentEntry, RecentHistoryFile, resolve_image_dir, save_png};
+use crate::storage::{
+    DateTimeParts, RecentEntry, RecentHistoryFile, resolve_image_dir, resolve_video_dir, save_png,
+    unique_media_path,
+};
 use crate::tray::{
-    MENU_CAPTURE, MENU_OCR, MENU_QUIT, MENU_RECENT, MENU_SETTINGS, Tray, build_tray,
+    MENU_CAPTURE, MENU_OCR, MENU_QUIT, MENU_RECENT, MENU_RECORD, MENU_SETTINGS, Tray, build_tray,
 };
 
 const ACCENT: Color32 = Color32::from_rgb(255, 138, 0);
@@ -53,6 +61,28 @@ enum AppState {
     Selecting,
     /// Editor abierto sobre la captura ya copiada/guardada (Hito 2).
     Editing,
+    /// El overlay de vídeo se cerró: se espera a que desaparezca antes de
+    /// arrancar la captura de la región (Hito 4).
+    HideThenRecord { until: Instant },
+    /// Grabando una región: solo se ve la barra de control (excluida de la captura).
+    Recording,
+    /// Vista previa del MP4 recién grabado.
+    PreviewVideo,
+}
+
+/// Región elegida en el overlay, a la espera de grabar.
+struct PendingVideo {
+    rect: PhysicalRect,
+    monitor: crate::geometry::MonitorInfo,
+    monitor_index: usize,
+}
+
+/// Sesión de grabación en curso con su estado de control.
+struct RecordingSession {
+    recorder: RegionRecorder,
+    stop_requested_at: Option<Instant>,
+    discard_on_finish: bool,
+    note: Option<String>,
 }
 
 /// Acción que pide la UI del editor y se ejecuta fuera del préstamo del editor.
@@ -130,6 +160,17 @@ pub struct RustySnipApp {
     ocr_selected: HashSet<(usize, usize)>,
     recent_history: RecentHistoryFile,
     recent_thumbs: HashMap<PathBuf, egui::TextureHandle>,
+    video_edit: String,
+    video_folder_edit: String,
+    next_capture_is_video: bool,
+    pending_video: Option<PendingVideo>,
+    recording: Option<RecordingSession>,
+    preview_path: Option<PathBuf>,
+    preview_thumb: Option<egui::TextureHandle>,
+    preview_gif_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    preview_gif_path: Option<PathBuf>,
+    preview_status: String,
+    affinity_applied: bool,
 }
 
 impl RustySnipApp {
@@ -155,6 +196,24 @@ impl RustySnipApp {
                 match parse_hotkey(&config.hotkeys.ocr_region) {
                     Ok(parsed) => {
                         if let Err(e) = manager.register_ocr(parsed) {
+                            let msg = format!("{e}");
+                            match &mut notice {
+                                Some(existing) => existing.push_str(&format!("\n{msg}")),
+                                None => notice = Some(msg),
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("{e}");
+                        match &mut notice {
+                            Some(existing) => existing.push_str(&format!("\n{msg}")),
+                            None => notice = Some(msg),
+                        }
+                    }
+                }
+                match parse_hotkey(&config.hotkeys.record_video) {
+                    Ok(parsed) => {
+                        if let Err(e) = manager.register_video(parsed) {
                             let msg = format!("{e}");
                             match &mut notice {
                                 Some(existing) => existing.push_str(&format!("\n{msg}")),
@@ -198,6 +257,8 @@ impl RustySnipApp {
             folder_edit: config.storage.image_dir.clone().unwrap_or_default(),
             hotkey_edit: config.hotkeys.capture_image.clone(),
             ocr_edit: config.hotkeys.ocr_region.clone(),
+            video_edit: config.hotkeys.record_video.clone(),
+            video_folder_edit: config.storage.video_dir.clone().unwrap_or_default(),
             config,
             hotkey,
             tray,
@@ -217,6 +278,15 @@ impl RustySnipApp {
             ocr_selected: HashSet::new(),
             recent_history: RecentHistoryFile::load(),
             recent_thumbs: HashMap::new(),
+            next_capture_is_video: false,
+            pending_video: None,
+            recording: None,
+            preview_path: None,
+            preview_thumb: None,
+            preview_gif_rx: None,
+            preview_gif_path: None,
+            preview_status: String::new(),
+            affinity_applied: false,
         }
     }
 
@@ -324,6 +394,7 @@ impl RustySnipApp {
         // Atajos globales de captura y de OCR directo.
         let active_id = self.hotkey.as_ref().and_then(CaptureHotkey::active_id);
         let ocr_id = self.hotkey.as_ref().and_then(CaptureHotkey::ocr_id);
+        let video_id = self.hotkey.as_ref().and_then(CaptureHotkey::video_id);
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
             if event.state != HotKeyState::Pressed {
                 continue;
@@ -333,6 +404,9 @@ impl RustySnipApp {
             } else if Some(event.id) == ocr_id && self.state == AppState::Idle {
                 self.pending_ocr_after_capture = true;
                 self.begin_capture(ctx);
+            } else if Some(event.id) == video_id && self.state == AppState::Idle {
+                self.next_capture_is_video = true;
+                self.begin_capture(ctx);
             }
         }
 
@@ -340,6 +414,12 @@ impl RustySnipApp {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             match event.id.0.as_str() {
                 MENU_CAPTURE => self.begin_capture(ctx),
+                MENU_RECORD => {
+                    if self.state == AppState::Idle {
+                        self.next_capture_is_video = true;
+                        self.begin_capture(ctx);
+                    }
+                }
                 MENU_OCR => {
                     if self.state == AppState::Idle {
                         self.pending_ocr_after_capture = true;
@@ -418,6 +498,161 @@ impl RustySnipApp {
         }
     }
 
+    /// Arranca la grabación de la región elegida en el overlay.
+    fn start_recording(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_video.take() else {
+            self.state = AppState::Idle;
+            return;
+        };
+        let dir = resolve_video_dir(&self.config);
+        let path = unique_media_path(&dir, local_now(), "mp4");
+        let request = RegionRequest {
+            rect: pending.rect,
+            monitor: pending.monitor,
+            monitor_index: pending.monitor_index,
+            settings: RecordingSettings {
+                fps: self.config.video.fps,
+                microphone: self.config.video.microphone,
+                system_audio: self.config.video.system_audio,
+                include_cursor: self.config.capture.include_cursor,
+            },
+            output_path: path,
+        };
+        match RegionRecorder::start(request) {
+            Ok(recorder) => {
+                self.recording = Some(RecordingSession {
+                    recorder,
+                    stop_requested_at: None,
+                    discard_on_finish: false,
+                    note: None,
+                });
+                self.state = AppState::Recording;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(560.0, 170.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                tracing::info!("grabación iniciada");
+            }
+            Err(e) => {
+                self.state = AppState::Idle;
+                self.notice = Some(format!("No se pudo iniciar la grabación: {e}"));
+                self.open_settings(ctx);
+            }
+        }
+    }
+
+    fn poll_recording(&mut self, ctx: &egui::Context) {
+        // Avisos de audio (dispositivos no disponibles, etc.).
+        let mut audio_notes: Vec<String> = Vec::new();
+        if let Some(rec) = &self.recording {
+            while let Ok(msg) = rec.recorder.audio_status_rx.try_recv() {
+                audio_notes.push(msg);
+            }
+        }
+        if !audio_notes.is_empty()
+            && let Some(rec) = &mut self.recording
+        {
+            rec.note = Some(audio_notes.join(" · "));
+        }
+
+        let finished = self
+            .recording
+            .as_ref()
+            .is_some_and(|rec| rec.recorder.is_finished());
+        let force = self.recording.as_ref().is_some_and(|rec| {
+            rec.stop_requested_at
+                .is_some_and(|at| at.elapsed() > Duration::from_millis(1500))
+                && !rec.recorder.is_finished()
+        });
+        if force && let Some(rec) = &self.recording {
+            // Sin frames nuevos no hay forma de procesar el Stop en el
+            // handler: se finaliza el encoder desde aquí como último recurso.
+            rec.recorder.force_finish();
+        }
+        if !finished && !force {
+            return;
+        }
+
+        let Some(rec) = self.recording.take() else {
+            return;
+        };
+        let discard = rec.discard_on_finish;
+        let path = rec.recorder.path.clone();
+        match rec.recorder.wait() {
+            Ok(()) if discard => {
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(path.with_extension("thumb.png"));
+                self.state = AppState::Idle;
+                self.hide_root(ctx);
+                self.status = self.texts().cancelled.to_string();
+            }
+            Ok(()) => self.open_preview(ctx, path),
+            Err(e) => {
+                self.state = AppState::Idle;
+                self.notice = Some(format!("La grabación terminó con error: {e}"));
+                self.open_settings(ctx);
+            }
+        }
+    }
+
+    fn open_preview(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.preview_path = Some(path.clone());
+        self.preview_thumb = None;
+        self.preview_gif_rx = None;
+        self.preview_gif_path = None;
+        self.preview_status = String::new();
+        self.state = AppState::PreviewVideo;
+        // Miniatura: la guarda el handler con el primer frame.
+        let thumb_path = path.with_extension("thumb.png");
+        if thumb_path.exists()
+            && let Ok(dynamic) = image::open(&thumb_path)
+        {
+            let rgba = dynamic.thumbnail(640, 360).to_rgba8();
+            let name = format!("rustysnip-preview-{}", self.texture_counter);
+            self.texture_counter = self.texture_counter.saturating_add(1);
+            self.preview_thumb = Some(ctx.load_texture(
+                name,
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                ),
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(720.0, 580.0)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn close_preview(&mut self, ctx: &egui::Context) {
+        self.preview_path = None;
+        self.preview_thumb = None;
+        self.preview_gif_rx = None;
+        self.preview_gif_path = None;
+        self.preview_status = String::new();
+        self.state = AppState::Idle;
+        self.hide_root(ctx);
+        self.status = self.texts().ready.to_string();
+    }
+
+    fn poll_gif(&mut self) {
+        let Some(rx) = &self.preview_gif_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.preview_status = format!("GIF: {}", path.display());
+                self.preview_gif_path = Some(path);
+                self.preview_gif_rx = None;
+            }
+            Ok(Err(e)) => {
+                self.preview_status = format!("GIF: {e}");
+                self.preview_gif_rx = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.preview_gif_rx = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
     fn update_timers(&mut self, ctx: &egui::Context) {
         match self.state {
             AppState::Countdown { until } if Instant::now() >= until => {
@@ -428,6 +663,9 @@ impl RustySnipApp {
             }
             AppState::HideThenCapture { until } if Instant::now() >= until => {
                 self.freeze(ctx);
+            }
+            AppState::HideThenRecord { until } if Instant::now() >= until => {
+                self.start_recording(ctx);
             }
             _ => {}
         }
@@ -441,6 +679,8 @@ impl RustySnipApp {
             return;
         };
         self.state = AppState::Idle;
+        let is_video = self.next_capture_is_video;
+        self.next_capture_is_video = false;
         match outcome {
             OverlayOutcome::Cancel => {
                 // Sin archivos ni portapapeles: la única salida que escribe
@@ -464,43 +704,83 @@ impl RustySnipApp {
                 }
             }
             OverlayOutcome::Confirm(selection) => {
-                let image = match &selection {
-                    ConfirmedSelection::Rect(rect) => Some(crop_virtual(
-                        &session.frozen.virtual_image,
-                        session.frozen.virtual_origin,
-                        *rect,
-                    )),
-                    ConfirmedSelection::Polygon(points) => crop_freeform(
-                        &session.frozen.virtual_image,
-                        session.frozen.virtual_origin,
-                        points,
-                    ),
-                    ConfirmedSelection::Marked { rect, strokes } => {
-                        // Marcado rápido: se queman los trazos sobre el recorte.
-                        let cropped = crop_virtual(
+                if is_video {
+                    // Grabación de región (Hito 4): se espera a que el overlay
+                    // desaparezca antes de arrancar la captura.
+                    let target = match &selection {
+                        ConfirmedSelection::Rect(rect) => *rect,
+                        ConfirmedSelection::Polygon(points) => {
+                            polygon_bounding_box(points).unwrap_or(PhysicalRect::new(0, 0, 2, 2))
+                        }
+                        ConfirmedSelection::Marked { rect, .. } => *rect,
+                    };
+                    let mut best: Option<(usize, &MonitorCapture, u64)> = None;
+                    for (i, monitor) in session.frozen.monitors.iter().enumerate() {
+                        let area = target
+                            .intersection(&monitor.info.bounds)
+                            .map_or(0, |r| u64::from(r.width) * u64::from(r.height));
+                        if best
+                            .as_ref()
+                            .is_none_or(|(_, _, best_area)| area > *best_area)
+                        {
+                            best = Some((i, monitor, area));
+                        }
+                    }
+                    match best {
+                        Some((index, monitor, _)) => {
+                            self.pending_video = Some(PendingVideo {
+                                rect: target,
+                                monitor: monitor.info.clone(),
+                                monitor_index: index,
+                            });
+                            self.state = AppState::HideThenRecord {
+                                until: Instant::now() + Duration::from_millis(180),
+                            };
+                        }
+                        None => {
+                            self.notice = Some(self.texts().cancelled.to_string());
+                            self.open_settings(ctx);
+                        }
+                    }
+                } else {
+                    let image = match &selection {
+                        ConfirmedSelection::Rect(rect) => Some(crop_virtual(
                             &session.frozen.virtual_image,
                             session.frozen.virtual_origin,
                             *rect,
-                        );
-                        let annotations: Vec<Annotation> = strokes
-                            .iter()
-                            .map(|stroke| Annotation::Stroke {
-                                points: stroke
-                                    .iter()
-                                    .map(|p| PhysicalPoint::new(p.x - rect.x, p.y - rect.y))
-                                    .collect(),
-                                color: [255, 120, 0, 255],
-                                width: 5.0,
-                            })
-                            .collect();
-                        Some(rasterize(&cropped, &annotations))
-                    }
-                };
-                match image {
-                    Some(image) => self.finish_capture(ctx, image),
-                    None => {
-                        self.notice = Some(self.texts().cancelled.to_string());
-                        self.open_settings(ctx);
+                        )),
+                        ConfirmedSelection::Polygon(points) => crop_freeform(
+                            &session.frozen.virtual_image,
+                            session.frozen.virtual_origin,
+                            points,
+                        ),
+                        ConfirmedSelection::Marked { rect, strokes } => {
+                            // Marcado rápido: se queman los trazos sobre el recorte.
+                            let cropped = crop_virtual(
+                                &session.frozen.virtual_image,
+                                session.frozen.virtual_origin,
+                                *rect,
+                            );
+                            let annotations: Vec<Annotation> = strokes
+                                .iter()
+                                .map(|stroke| Annotation::Stroke {
+                                    points: stroke
+                                        .iter()
+                                        .map(|p| PhysicalPoint::new(p.x - rect.x, p.y - rect.y))
+                                        .collect(),
+                                    color: [255, 120, 0, 255],
+                                    width: 5.0,
+                                })
+                                .collect();
+                            Some(rasterize(&cropped, &annotations))
+                        }
+                    };
+                    match image {
+                        Some(image) => self.finish_capture(ctx, image),
+                        None => {
+                            self.notice = Some(self.texts().cancelled.to_string());
+                            self.open_settings(ctx);
+                        }
                     }
                 }
             }
@@ -636,6 +916,8 @@ impl eframe::App for RustySnipApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
         self.poll_ocr();
+        self.poll_recording(ctx);
+        self.poll_gif();
         self.update_timers(ctx);
         if self.quit_requested {
             self.quit_requested = false;
@@ -651,27 +933,55 @@ impl eframe::App for RustySnipApp {
         ctx.request_repaint_after(interval);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Sin esto, eframe 0.38 no pintaría los viewports hijos del overlay
         // mientras la raíz está oculta en la bandeja.
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint_after(Duration::from_millis(16));
 
-        // Cerrar ajustes o el editor = volver a la bandeja, no salir.
+        // La barra de grabación no debe salir en el vídeo: se excluye la
+        // ventana raíz de la captura mientras dura la grabación/preview.
+        if self.state == AppState::Recording
+            && !self.affinity_applied
+            && let Some(hwnd) = root_hwnd(frame)
+        {
+            platform::set_exclude_from_capture(hwnd, true);
+            self.affinity_applied = true;
+        }
+        if self.affinity_applied
+            && !matches!(self.state, AppState::Recording | AppState::PreviewVideo)
+            && let Some(hwnd) = root_hwnd(frame)
+        {
+            platform::set_exclude_from_capture(hwnd, false);
+            self.affinity_applied = false;
+        }
+
+        // Cerrar ajustes/editor/preview = volver a la bandeja, no salir.
+        // Cerrar durante una grabación = detenerla conservando el archivo.
         if (self.settings_open
             || self.state == AppState::Editing
+            || self.state == AppState::Recording
+            || self.state == AppState::PreviewVideo
             || matches!(self.state, AppState::Countdown { .. }))
             && ctx.input(|i| i.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.state == AppState::Editing {
-                self.close_editor(&ctx);
-            } else {
-                if matches!(self.state, AppState::Countdown { .. }) {
-                    self.state = AppState::Idle;
+            match self.state {
+                AppState::Editing => self.close_editor(&ctx),
+                AppState::Recording => {
+                    if let Some(rec) = &mut self.recording {
+                        rec.recorder.request_stop();
+                        rec.stop_requested_at.get_or_insert_with(Instant::now);
+                    }
                 }
-                self.hide_root(&ctx);
+                AppState::PreviewVideo => self.close_preview(&ctx),
+                _ => {
+                    if matches!(self.state, AppState::Countdown { .. }) {
+                        self.state = AppState::Idle;
+                    }
+                    self.hide_root(&ctx);
+                }
             }
         }
 
@@ -679,6 +989,8 @@ impl eframe::App for RustySnipApp {
         if root_visible
             && (self.settings_open
                 || self.state == AppState::Editing
+                || self.state == AppState::Recording
+                || self.state == AppState::PreviewVideo
                 || matches!(self.state, AppState::Countdown { .. }))
         {
             self.root_ui(ui);
@@ -729,8 +1041,202 @@ impl RustySnipApp {
                 self.handle_editor_action(&ctx, action);
                 return;
             }
+            if self.state == AppState::Recording {
+                self.recording_ui(ui);
+                return;
+            }
+            if self.state == AppState::PreviewVideo {
+                self.preview_ui(ui);
+                return;
+            }
             if self.settings_open {
                 self.settings_ui(ui);
+            }
+        });
+    }
+
+    /// Barra de control durante la grabación (excluida de la captura).
+    fn recording_ui(&mut self, ui: &mut Ui) {
+        let texts = self.texts();
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && let Some(rec) = &mut self.recording
+        {
+            // Esc durante la grabación: detener y descartar.
+            rec.discard_on_finish = true;
+            rec.recorder.request_stop();
+            rec.stop_requested_at.get_or_insert_with(Instant::now);
+            return;
+        }
+        let Some(rec) = &mut self.recording else {
+            return;
+        };
+        let stats = rec.recorder.stats();
+        ui.vertical_centered(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("\u{25CF}")
+                        .color(Color32::RED)
+                        .size(20.0),
+                );
+                ui.label(egui::RichText::new(format_mmss(stats.media_elapsed)).size(22.0));
+                if stats.paused {
+                    ui.label(egui::RichText::new(texts.rec_paused).weak());
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut mic = rec
+                    .recorder
+                    .mic_enabled
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if ui.checkbox(&mut mic, texts.rec_mic).changed() {
+                    rec.recorder
+                        .mic_enabled
+                        .store(mic, std::sync::atomic::Ordering::Relaxed);
+                }
+                let mut system = rec
+                    .recorder
+                    .system_enabled
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if ui.checkbox(&mut system, texts.rec_system_audio).changed() {
+                    rec.recorder
+                        .system_enabled
+                        .store(system, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+            ui.horizontal(|ui| {
+                let pause_label = if stats.paused {
+                    texts.rec_resume
+                } else {
+                    texts.rec_pause
+                };
+                if ui.button(pause_label).clicked() {
+                    if stats.paused {
+                        rec.recorder.resume();
+                    } else {
+                        rec.recorder.pause();
+                    }
+                }
+                if ui.button(texts.rec_stop).clicked() {
+                    rec.recorder.request_stop();
+                    rec.stop_requested_at.get_or_insert_with(Instant::now);
+                }
+                if ui.button(texts.rec_discard).clicked() {
+                    rec.discard_on_finish = true;
+                    rec.recorder.request_stop();
+                    rec.stop_requested_at.get_or_insert_with(Instant::now);
+                }
+            });
+            ui.label(format!("{} frames", stats.frames));
+            if let Some(note) = &rec.note {
+                ui.label(egui::RichText::new(note.clone()).color(Color32::LIGHT_RED));
+            }
+        });
+    }
+
+    /// Vista previa tras detener la grabación (Hito 4, spec §3.6).
+    fn preview_ui(&mut self, ui: &mut Ui) {
+        let texts = self.texts();
+        let english = Language::from_code(&self.config.ui.language) == Language::En;
+        let ctx = ui.ctx().clone();
+        let Some(path) = self.preview_path.clone() else {
+            return;
+        };
+        ui.vertical(|ui| {
+            ui.heading(texts.preview_title);
+            if let Some(texture) = &self.preview_thumb {
+                let size = texture.resolution_vec2();
+                let scale = (640.0 / size.x.max(1.0)).min(1.0);
+                let display_size = size * scale;
+                let (rect, _) = ui.allocate_exact_size(display_size, egui::Sense::click());
+                ui.painter().image(
+                    texture.id(),
+                    rect,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            ui.label(path.display().to_string());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(texts.preview_play).clicked() {
+                    platform::open_with_default_app(&path);
+                }
+                if ui.button(texts.preview_save_as).clicked() {
+                    let default_name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "RustySnip.mp4".to_string());
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_title(texts.preview_save_as)
+                        .set_file_name(default_name)
+                        .add_filter("MP4", &["mp4"])
+                        .save_file()
+                    {
+                        match std::fs::copy(&path, &dest) {
+                            Ok(_) => {
+                                self.preview_status = format!(
+                                    "{}: {}",
+                                    if english { "Saved" } else { "Guardado" },
+                                    dest.display()
+                                );
+                            }
+                            Err(e) => self.preview_status = format!("{e}"),
+                        }
+                    }
+                }
+                if ui.button(texts.preview_copy_path).clicked() {
+                    self.preview_status = match clipboard::copy_text(&path.to_string_lossy()) {
+                        Ok(()) => {
+                            if english {
+                                "Path copied".to_string()
+                            } else {
+                                "Ruta copiada".to_string()
+                            }
+                        }
+                        Err(e) => format!("{e}"),
+                    };
+                }
+                if ui.button(texts.preview_open_folder).clicked() {
+                    platform::open_containing_folder(&path);
+                }
+                if self.preview_gif_rx.is_some() {
+                    ui.label(texts.gif_running);
+                } else if ui.button(texts.preview_export_gif).clicked() {
+                    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                    let gif_path = unique_media_path(&dir, local_now(), "gif");
+                    let (tx, rx) = mpsc::channel();
+                    self.preview_gif_rx = Some(rx);
+                    self.preview_status = String::new();
+                    let mp4 = path.clone();
+                    std::thread::spawn(move || {
+                        let result = export_gif(&mp4, &gif_path).map(|()| gif_path.clone());
+                        let _ = tx.send(result);
+                    });
+                }
+                if self.preview_gif_path.is_some()
+                    && ui.button(texts.preview_open_gif).clicked()
+                    && let Some(gif) = self.preview_gif_path.clone()
+                {
+                    platform::open_with_default_app(&gif);
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button(texts.preview_discard).clicked() {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_file(path.with_extension("thumb.png"));
+                    if let Some(gif) = &self.preview_gif_path {
+                        let _ = std::fs::remove_file(gif);
+                    }
+                    self.close_preview(&ctx);
+                    return;
+                }
+                if ui.button(texts.preview_close).clicked() {
+                    self.close_preview(&ctx);
+                }
+            });
+            if !self.preview_status.is_empty() {
+                let status = self.preview_status.clone();
+                ui.label(egui::RichText::new(status).weak());
             }
         });
     }
@@ -782,6 +1288,22 @@ impl RustySnipApp {
                 });
                 if let Some(active) = self.hotkey.as_ref().and_then(|h| {
                     let label = h.ocr_label().to_string();
+                    if label.is_empty() { None } else { Some(label) }
+                }) {
+                    ui.label(format!("✓ {active}"));
+                }
+
+                // Atajo de grabación (Hito 4)
+                ui.label(texts.record_hotkey_label);
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 130.0;
+                    ui.add(egui::TextEdit::singleline(&mut self.video_edit).desired_width(width));
+                    if ui.button(texts.apply_hotkey).clicked() {
+                        self.apply_video_hotkey();
+                    }
+                });
+                if let Some(active) = self.hotkey.as_ref().and_then(|h| {
+                    let label = h.video_label().to_string();
                     if label.is_empty() { None } else { Some(label) }
                 }) {
                     ui.label(format!("✓ {active}"));
@@ -867,6 +1389,36 @@ impl RustySnipApp {
                 });
                 ui.separator();
 
+                // Vídeo (Hito 4)
+                ui.label(egui::RichText::new(texts.video_title).strong());
+                egui::ComboBox::from_label(texts.fps_label)
+                    .selected_text(format!("{} fps", self.config.video.fps))
+                    .show_ui(ui, |ui| {
+                        for fps in [15u32, 30, 60] {
+                            ui.selectable_value(
+                                &mut self.config.video.fps,
+                                fps,
+                                format!("{fps} fps"),
+                            );
+                        }
+                    });
+                ui.checkbox(&mut self.config.video.microphone, texts.rec_mic);
+                ui.checkbox(&mut self.config.video.system_audio, texts.rec_system_audio);
+                ui.label(texts.video_folder_label);
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 110.0;
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.video_folder_edit)
+                            .desired_width(width),
+                    );
+                    if ui.button(texts.browse).clicked()
+                        && let Some(path) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.video_folder_edit = path.to_string_lossy().into_owned();
+                    }
+                });
+                ui.separator();
+
                 // Historial de recientes (Hito 3, opcional)
                 if self.config.capture.recent_history {
                     ui.label(egui::RichText::new(texts.history_title).strong());
@@ -925,6 +1477,12 @@ impl RustySnipApp {
                         None
                     } else {
                         Some(trimmed.to_string())
+                    };
+                    let video_trimmed = self.video_folder_edit.trim();
+                    self.config.storage.video_dir = if video_trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(video_trimmed.to_string())
                     };
                     self.config.normalize();
                     match self.config.save() {
@@ -1013,6 +1571,39 @@ impl RustySnipApp {
                 let label = manager.ocr_label().to_string();
                 if !label.is_empty() {
                     self.ocr_edit = label;
+                }
+            }
+        }
+    }
+
+    fn apply_video_hotkey(&mut self) {
+        let parsed = match parse_hotkey(&self.video_edit) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.notice = Some(format!("{e}"));
+                return;
+            }
+        };
+        let Some(manager) = self.hotkey.as_mut() else {
+            self.notice = Some("El registro de atajos no está disponible.".to_string());
+            return;
+        };
+        match manager.register_video(parsed) {
+            Ok(()) => {
+                self.config.hotkeys.record_video = format_hotkey(&parsed);
+                self.video_edit
+                    .clone_from(&self.config.hotkeys.record_video);
+                self.notice = None;
+                self.status = self.texts().saved_settings.to_string();
+                if let Err(e) = self.config.save() {
+                    self.notice = Some(format!("{e}"));
+                }
+            }
+            Err(e) => {
+                self.notice = Some(format!("{e}"));
+                let label = manager.video_label().to_string();
+                if !label.is_empty() {
+                    self.video_edit = label;
                 }
             }
         }
@@ -2521,6 +3112,21 @@ fn save_export_image(rgba: &RgbaImage, path: &std::path::Path) -> Result<(), Str
         image::DynamicImage::ImageRgba8(rgba.clone())
     };
     dynamic.save(path).map_err(|e| e.to_string())
+}
+
+/// HWND de la ventana raíz de eframe (para `SetWindowDisplayAffinity`).
+fn root_hwnd(frame: &eframe::Frame) -> Option<isize> {
+    let window = frame.winit_window()?;
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+        _ => None,
+    }
+}
+
+fn format_mmss(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
 fn clamp_point(p: Pos2, rect: Rect) -> Pos2 {

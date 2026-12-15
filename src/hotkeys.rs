@@ -166,6 +166,8 @@ pub struct CaptureHotkey {
     current_label: String,
     ocr: Option<HotKey>,
     ocr_label: String,
+    video: Option<HotKey>,
+    video_label: String,
 }
 
 impl CaptureHotkey {
@@ -178,6 +180,8 @@ impl CaptureHotkey {
             current_label: String::new(),
             ocr: None,
             ocr_label: String::new(),
+            video: None,
+            video_label: String::new(),
         })
     }
 
@@ -194,6 +198,16 @@ impl CaptureHotkey {
     /// Registra el atajo de OCR directo. Igual: conserva el anterior si falla.
     pub fn register_ocr(&mut self, hotkey: HotKey) -> Result<(), HotkeyError> {
         register_into(&self.manager, &mut self.ocr, &mut self.ocr_label, hotkey)
+    }
+
+    /// Registra el atajo de grabación de vídeo (Hito 4).
+    pub fn register_video(&mut self, hotkey: HotKey) -> Result<(), HotkeyError> {
+        register_into(
+            &self.manager,
+            &mut self.video,
+            &mut self.video_label,
+            hotkey,
+        )
     }
 
     pub fn current(&self) -> Option<HotKey> {
@@ -216,6 +230,15 @@ impl CaptureHotkey {
     /// Id del evento cuando se pulsa el atajo de OCR directo.
     pub fn ocr_id(&self) -> Option<u32> {
         self.ocr.map(|h| h.id())
+    }
+
+    pub fn video_label(&self) -> &str {
+        &self.video_label
+    }
+
+    /// Id del evento cuando se pulsa el atajo de grabación.
+    pub fn video_id(&self) -> Option<u32> {
+        self.video.map(|h| h.id())
     }
 }
 
