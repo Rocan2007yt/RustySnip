@@ -177,7 +177,9 @@ impl RustySnipApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
-        let config = Config::load();
+        let mut config = Config::load();
+        // El registro de Windows manda sobre el interruptor guardado.
+        config.capture.auto_start = platform::auto_start_enabled();
         let language = Language::from_code(&config.ui.language);
         let texts = strings(language);
 
@@ -985,13 +987,13 @@ impl eframe::App for RustySnipApp {
             }
         }
 
-        let root_visible = ctx.input(|i| i.viewport().visible()) == Some(true);
-        if root_visible
-            && (self.settings_open
-                || self.state == AppState::Editing
-                || self.state == AppState::Recording
-                || self.state == AppState::PreviewVideo
-                || matches!(self.state, AppState::Countdown { .. }))
+        // OJO: viewport().visible() puede devolver None en este backend
+        // incluso con la ventana visible; manda el estado de la app.
+        if self.settings_open
+            || self.state == AppState::Editing
+            || self.state == AppState::Recording
+            || self.state == AppState::PreviewVideo
+            || matches!(self.state, AppState::Countdown { .. })
         {
             self.root_ui(ui);
         }
@@ -1325,6 +1327,22 @@ impl RustySnipApp {
                     texts.open_editor_label,
                 );
                 ui.checkbox(&mut self.config.capture.recent_history, texts.history_label);
+                let mut auto_start = self.config.capture.auto_start;
+                if ui
+                    .checkbox(&mut auto_start, texts.auto_start_label)
+                    .changed()
+                {
+                    // Se aplica al instante en el registro (HKCU\...\Run).
+                    match platform::set_auto_start(auto_start) {
+                        Ok(()) => {
+                            self.config.capture.auto_start = auto_start;
+                            if let Err(e) = self.config.save() {
+                                self.notice = Some(format!("{e}"));
+                            }
+                        }
+                        Err(e) => self.notice = Some(e),
+                    }
+                }
                 egui::ComboBox::from_label(texts.default_mode_label)
                     .selected_text(match self.config.capture.default_mode.as_str() {
                         "freeform" => texts.mode_freeform,
@@ -1932,7 +1950,8 @@ impl RustySnipApp {
                                 "{hex}\nRGB({}, {}, {})\nHSL({}, {}%, {}%)",
                                 px[0], px[1], px[2], h, s, l
                             );
-                            let painter = ui.painter();
+                            let painter_owned = foreground_painter(ui, "rustysnip-color");
+                            let painter = &painter_owned;
                             let sx = (p.x + 14.0).min((avail.right() - 150.0).max(avail.left()));
                             let sy = (p.y + 14.0).min((avail.bottom() - 76.0).max(avail.top()));
                             let swatch =
@@ -1973,12 +1992,8 @@ impl RustySnipApp {
                         confirm = Some(ConfirmedSelection::Rect(rect));
                     }
                     // Marco sobre todo el monitor + leve oscurecimiento fuera.
-                    ui.painter().rect_stroke(
-                        avail.shrink(1.0),
-                        CornerRadius::ZERO,
-                        Stroke::new(2.0, ACCENT),
-                        egui::StrokeKind::Middle,
-                    );
+                    let fg = foreground_painter(ui, "rustysnip-fullscreen");
+                    stroke_rect(&fg, avail.shrink(1.0), 2.0, ACCENT);
                 }
             }
         }
@@ -2069,19 +2084,15 @@ impl RustySnipApp {
         selection: &SelectionSession,
         avail: Rect,
     ) {
-        let painter = ui.painter();
+        let painter_owned = foreground_painter(ui, "rustysnip-marking");
+        let painter = &painter_owned;
         if let Some(local) = selection.mark_rect_local {
             let egui_rect = Rect::from_min_size(
                 Pos2::new(local.x, local.y),
                 Vec2::new(local.width, local.height),
             );
             dim_outside(painter, avail, egui_rect);
-            painter.rect_stroke(
-                egui_rect,
-                CornerRadius::ZERO,
-                Stroke::new(2.0, ACCENT),
-                egui::StrokeKind::Middle,
-            );
+            stroke_rect(painter, egui_rect, 2.0, ACCENT);
             if let Some(physical) = selection.mark_rect {
                 draw_size_label(
                     painter,
@@ -2111,7 +2122,8 @@ impl RustySnipApp {
         selection: &SelectionSession,
         avail: Rect,
     ) {
-        let painter = ui.painter();
+        let painter_owned = foreground_painter(ui, "rustysnip-selection");
+        let painter = &painter_owned;
         match selection.current_logical_rect() {
             Some(rect) => {
                 let egui_rect = Rect::from_min_size(
@@ -2119,12 +2131,7 @@ impl RustySnipApp {
                     Vec2::new(rect.width, rect.height),
                 );
                 dim_outside(painter, avail, egui_rect);
-                painter.rect_stroke(
-                    egui_rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(2.0, ACCENT),
-                    egui::StrokeKind::Middle,
-                );
+                stroke_rect(painter, egui_rect, 2.0, ACCENT);
                 let physical = physical_rect_from_local(info, rect);
                 draw_size_label(
                     painter,
@@ -2144,7 +2151,8 @@ impl RustySnipApp {
         selection: &SelectionSession,
         avail: Rect,
     ) {
-        let painter = ui.painter();
+        let painter_owned = foreground_painter(ui, "rustysnip-freeform");
+        let painter = &painter_owned;
         painter.rect_filled(avail, CornerRadius::ZERO, Color32::from_black_alpha(110));
         let points = &selection.freeform_local;
         if points.len() >= 2 {
@@ -2179,7 +2187,8 @@ impl RustySnipApp {
         avail: Rect,
         hover: Option<&WindowInfo>,
     ) {
-        let painter = ui.painter();
+        let painter_owned = foreground_painter(ui, "rustysnip-window");
+        let painter = &painter_owned;
         match hover.and_then(|w| info.local_rect_from_physical(&w.rect)) {
             Some(local) => {
                 let egui_rect = Rect::from_min_size(
@@ -2187,12 +2196,7 @@ impl RustySnipApp {
                     Vec2::new(local.width, local.height),
                 );
                 dim_outside(painter, avail, egui_rect);
-                painter.rect_stroke(
-                    egui_rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(2.0, ACCENT),
-                    egui::StrokeKind::Middle,
-                );
+                stroke_rect(painter, egui_rect, 2.0, ACCENT);
                 draw_size_label(
                     painter,
                     egui_rect,
@@ -2640,11 +2644,11 @@ impl RustySnipApp {
                 Rect::from_min_size(Pos2::ZERO, Vec2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
-            ui.painter().rect_stroke(
+            stroke_rect(
+                ui.painter(),
                 display_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::from_black_alpha(160)),
-                egui::StrokeKind::Middle,
+                1.0,
+                Color32::from_black_alpha(160),
             );
 
             // Rectángulos OCR sobre la imagen cuando el panel está abierto.
@@ -2664,11 +2668,11 @@ impl RustySnipApp {
                             line.rect.height as f32 * scale,
                         ),
                     );
-                    painter.rect_stroke(
+                    stroke_rect(
+                        painter,
                         line_rect,
-                        CornerRadius::ZERO,
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110)),
-                        egui::StrokeKind::Middle,
+                        1.0,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 110),
                     );
                     for (wi, word) in line.words.iter().enumerate() {
                         let word_rect = Rect::from_min_size(
@@ -2688,12 +2692,7 @@ impl RustySnipApp {
                                 CornerRadius::ZERO,
                                 Color32::from_rgba_unmultiplied(255, 138, 0, 90),
                             );
-                            painter.rect_stroke(
-                                word_rect,
-                                CornerRadius::ZERO,
-                                Stroke::new(1.5, ACCENT),
-                                egui::StrokeKind::Middle,
-                            );
+                            stroke_rect(painter, word_rect, 1.5, ACCENT);
                         }
                     }
                 }
@@ -2918,12 +2917,7 @@ impl RustySnipApp {
                                 }
                             }
                             Tool::Rectangle => {
-                                painter.rect_stroke(
-                                    Rect::from_two_pos(a, b),
-                                    CornerRadius::ZERO,
-                                    Stroke::new(w, col),
-                                    egui::StrokeKind::Middle,
-                                );
+                                stroke_rect(painter, Rect::from_two_pos(a, b), w, col);
                             }
                             Tool::Arrow => {
                                 painter.line_segment([a, b], Stroke::new(w, col));
@@ -2958,12 +2952,7 @@ impl RustySnipApp {
                             _ => (Color32::TRANSPARENT, ACCENT),
                         };
                         painter.rect_filled(rect, CornerRadius::ZERO, fill);
-                        painter.rect_stroke(
-                            rect,
-                            CornerRadius::ZERO,
-                            Stroke::new(2.0, stroke),
-                            egui::StrokeKind::Middle,
-                        );
+                        stroke_rect(painter, rect, 2.0, stroke);
                     }
                 }
             }
@@ -2989,6 +2978,23 @@ impl RustySnipApp {
         let pos = Pos2::new(
             (avail.center().x - total_width / 2.0).max(avail.left() + 4.0),
             avail.top() + 10.0,
+        );
+        // Fondo oscuro tras los botones: sin él se leen mal sobre la foto.
+        let bg_rect = Rect::from_min_size(
+            pos - Vec2::new(8.0, 6.0),
+            Vec2::new(total_width + 24.0, 42.0),
+        );
+        ui.painter().rect_filled(
+            bg_rect,
+            CornerRadius::same(8),
+            Color32::from_black_alpha(205),
+        );
+
+        ui.painter().rect_stroke(
+            bg_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 138, 0, 160)),
+            egui::StrokeKind::Middle,
         );
         egui::Area::new(egui::Id::unique("rustysnip-overlay-toolbar"))
             .fixed_pos(pos)
@@ -3127,6 +3133,31 @@ fn root_hwnd(frame: &eframe::Frame) -> Option<isize> {
 fn format_mmss(duration: Duration) -> String {
     let secs = duration.as_secs();
     format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+/// Painter en capa foreground: en los viewports hijos inmediatos las
+/// formas del painter base de la selección no se componían en pantalla
+/// (verificado con capturas DXGI); la capa foreground sí.
+fn foreground_painter(ui: &Ui, name: &str) -> egui::Painter {
+    ui.painter().clone().with_layer_id(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique(name),
+    ))
+}
+
+/// Borde rectangular con tiras rellenas (más fiable en viewports hijos
+/// que `rect_stroke` con `StrokeKind::Middle` en esta versión de egui).
+fn stroke_rect(painter: &egui::Painter, rect: Rect, width: f32, color: Color32) {
+    let (x0, y0, x1, y1) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let strips = [
+        Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(x1 - x0, width)),
+        Rect::from_min_size(Pos2::new(x0, y1 - width), Vec2::new(x1 - x0, width)),
+        Rect::from_min_size(Pos2::new(x0, y0), Vec2::new(width, y1 - y0)),
+        Rect::from_min_size(Pos2::new(x1 - width, y0), Vec2::new(width, y1 - y0)),
+    ];
+    for strip in strips {
+        painter.rect_filled(strip, CornerRadius::ZERO, color);
+    }
 }
 
 fn clamp_point(p: Pos2, rect: Rect) -> Pos2 {

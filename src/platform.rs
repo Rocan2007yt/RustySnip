@@ -211,6 +211,111 @@ pub fn open_containing_folder(path: &std::path::Path) {
     }
 }
 
+/// Clave de inicio automático de Windows (usuario actual, sin admin).
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "RustySnip";
+
+/// ¿Está RustySnip en el inicio automático de Windows (HKCU\...\Run)?
+pub fn auto_start_enabled() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let subkey: Vec<u16> = RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_name: Vec<u16> = RUN_VALUE.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey = windows::Win32::System::Registry::HKEY::default();
+    // SAFETY: rutas wide terminadas en NUL; `hkey` es salida de la apertura.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if status != windows::Win32::Foundation::WIN32_ERROR(0) {
+        return false;
+    }
+    let mut buffer = vec![0u8; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: búfer válido para la salida; el handle se cierra siempre.
+    let status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            None,
+            Some(buffer.as_mut_ptr()),
+            Some(&mut size),
+        )
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    status == windows::Win32::Foundation::WIN32_ERROR(0) && size > 2
+}
+
+/// Activa o desactiva el inicio automático con Windows escribiendo en
+/// `HKCU\...\Run` (sin administrador, por usuario).
+pub fn set_auto_start(enabled: bool) -> Result<(), String> {
+    use windows::Win32::Foundation::WIN32_ERROR;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+        RegSetValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let subkey: Vec<u16> = RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_name: Vec<u16> = RUN_VALUE.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey = windows::Win32::System::Registry::HKEY::default();
+    // SAFETY: rutas wide terminadas en NUL; `hkey` es salida de la apertura.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if status != WIN32_ERROR(0) {
+        return Err(format!("no se pudo abrir la clave de inicio: {status:?}"));
+    }
+
+    let result = if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("no se pudo localizar el ejecutable: {e}"))?;
+        let data: Vec<u16> = format!("\"{}\"", exe.display())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let bytes =
+            unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 2) };
+        // SAFETY: `bytes` vive durante la llamada síncrona a RegSetValueExW.
+        let status =
+            unsafe { RegSetValueExW(hkey, PCWSTR(value_name.as_ptr()), None, REG_SZ, Some(bytes)) };
+        if status == WIN32_ERROR(0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "no se pudo escribir el inicio automático: {status:?}"
+            ))
+        }
+    } else {
+        // SAFETY: nombre de valor wide terminado en NUL.
+        let status = unsafe { RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr())) };
+        if status == WIN32_ERROR(0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "no se pudo quitar el inicio automático: {status:?}"
+            ))
+        }
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    result
+}
+
 /// Excluye (o readmite) una ventana de la captura de pantalla con
 /// `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`: la barra de
 /// grabación no debe aparecer en el vídeo aunque se solape con la región.

@@ -1,0 +1,95 @@
+<#
+.SYNOPSIS
+  Empaqueta RustySnip para distribución (Hito 5): ZIP portable, ZIP de
+  setup por usuario (install.ps1) y, si Inno Setup está disponible,
+  RustySnip-Setup.exe. Genera dist\SHA256SUMS.txt con los hashes.
+
+  Uso:
+    powershell -ExecutionPolicy Bypass -File scripts\package.ps1 [-SkipBuild]
+
+  Salidas (dist\):
+    RustySnip-<version>-portable.zip    (exe + README + LICENSE, sin instalar)
+    RustySnip-<version>-setup.zip       (exe + install/uninstall.ps1, por usuario)
+    RustySnip-Setup.exe                 (solo si `iscc` está en PATH)
+    SHA256SUMS.txt
+#>
+param(
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+
+try {
+    if (-not $SkipBuild) {
+        cargo build --release
+        if ($LASTEXITCODE -ne 0) { throw "cargo build --release falló ($LASTEXITCODE)" }
+    }
+
+    $exe = Join-Path $root 'target\release\rustysnip.exe'
+    if (-not (Test-Path -LiteralPath $exe)) {
+        throw "No se encuentra $exe. Compila primero (sin -SkipBuild)."
+    }
+
+    $versionLine = Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if (-not $versionLine) { throw 'No se pudo leer la versión de Cargo.toml' }
+    $version = $versionLine.Matches[0].Groups[1].Value
+
+    $dist = Join-Path $root 'dist'
+    $portableStage = Join-Path $dist 'staging-portable\RustySnip'
+    $setupStage = Join-Path $dist 'staging-setup'
+    foreach ($stage in @($portableStage, $setupStage)) {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+    }
+
+    # ZIP portable: carpeta RustySnip/ con exe + README + LICENSE.
+    Copy-Item -LiteralPath $exe -Destination $portableStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $portableStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $portableStage -Force
+    $portableZip = Join-Path $dist "RustySnip-$version-portable.zip"
+    if (Test-Path -LiteralPath $portableZip) { Remove-Item -LiteralPath $portableZip -Force }
+    Compress-Archive -Path (Join-Path $dist 'staging-portable\RustySnip') -DestinationPath $portableZip
+
+    # ZIP de setup por usuario: exe + scripts de instalación en la raíz.
+    Copy-Item -LiteralPath $exe -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'scripts\install.ps1') -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'scripts\uninstall.ps1') -Destination $setupStage -Force
+    $setupZip = Join-Path $dist "RustySnip-$version-setup.zip"
+    if (Test-Path -LiteralPath $setupZip) { Remove-Item -LiteralPath $setupZip -Force }
+    Compress-Archive -Path (Join-Path $setupStage '*') -DestinationPath $setupZip
+
+    # Inno Setup opcional (solo si iscc está en PATH).
+    $setupExe = $null
+    $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+    if ($iscc) {
+        & $iscc.Source (Join-Path $root 'installer\RustySnip.iss') "/DAppVersion=$version"
+        $candidate = Join-Path $dist 'RustySnip-Setup.exe'
+        if (Test-Path -LiteralPath $candidate) { $setupExe = $candidate }
+    } else {
+        Write-Host 'iscc (Inno Setup) no encontrado: se omite RustySnip-Setup.exe (usa el ZIP de setup).'
+    }
+
+    # Checksums SHA-256.
+    $artifacts = @($portableZip, $setupZip)
+    if ($setupExe) { $artifacts += $setupExe }
+    $lines = foreach ($artifact in $artifacts) {
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $(Split-Path -Leaf $artifact)"
+    }
+    $sumsPath = Join-Path $dist 'SHA256SUMS.txt'
+    $lines | Set-Content -LiteralPath $sumsPath -Encoding ascii
+
+    Write-Host ''
+    Write-Host "Versión: $version"
+    foreach ($artifact in $artifacts) {
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host ("{0}  {1}" -f $hash, (Split-Path -Leaf $artifact))
+    }
+    Write-Host "Checksums: $sumsPath"
+} finally {
+    Pop-Location
+}

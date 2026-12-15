@@ -117,6 +117,7 @@ pub struct Strings {
     pub preview_close: &'static str,
     pub gif_running: &'static str,
     pub video_folder_label: &'static str,
+    pub auto_start_label: &'static str,
 }
 
 const ES: Strings = Strings {
@@ -216,6 +217,7 @@ const ES: Strings = Strings {
     preview_close: "Cerrar",
     gif_running: "Exportando GIF…",
     video_folder_label: "Carpeta de vídeos (vacío = por defecto)",
+    auto_start_label: "Iniciar con Windows",
 };
 
 const EN: Strings = Strings {
@@ -315,6 +317,7 @@ const EN: Strings = Strings {
     preview_close: "Close",
     gif_running: "Exporting GIF…",
     video_folder_label: "Video folder (empty = default)",
+    auto_start_label: "Start with Windows",
 };
 
 pub fn strings(language: Language) -> &'static Strings {

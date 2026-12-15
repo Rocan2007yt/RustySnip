@@ -11,9 +11,10 @@ copia al portapapeles (y se guarda en disco si quieres).
 
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
-> **Estado: Hitos 0–4 implementados** (captura, editor, OCR/extras y vídeo/GIF).
-> La especificación completa está en [`docs/especificacion.md`](docs/especificacion.md).
-> El siguiente paso sería el Hito 5 (pulido y distribución).
+> **Estado: Hitos 0–5 implementados** (captura, editor, OCR/extras, vídeo/GIF
+> y distribución local). La especificación completa está en
+> [`docs/especificacion.md`](docs/especificacion.md). La publicación en GitHub
+> (release + social preview) se hace a mano desde la web del repo.
 
 ## Qué hace esta versión
 
@@ -65,6 +66,15 @@ Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu 
   a 48 kHz). Tras detener se abre una **vista previa** (miniatura, reproducir,
   guardar como, copiar ruta, abrir carpeta, descartar) desde la que puedes
   **exportar un GIF de los primeros 30 segundos** (12 fps, máx. 640 px).
+- **Inicio con Windows opcional** (Ajustes; clave `HKCU\...\Run`, sin admin).
+
+## Capturas
+
+![Editor de RustySnip con una anotación](docs/capturas/editor.png)
+
+*Editor tras una captura: herramientas (lápiz, formas, texto, pixelar…),
+trazo naranja sobre la imagen congelada y estado de copiado/guardado.
+Captura real de la app en Windows 11.*
 
 ### Controles durante la selección
 
@@ -183,6 +193,31 @@ Si otro programa ya usa tu atajo, RustySnip conserva el anterior y te avisa en
 Ajustes. Los registros (sin capturas ni textos) quedan en
 `%APPDATA%\RustySnip\logs\` con rotación diaria.
 
+## Distribución
+
+Generar los paquetes (ZIP portable + ZIP de setup por usuario + checksums):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+Salida en `dist\` (no versionada):
+
+- `RustySnip-<versión>-portable.zip` — `rustysnip.exe` + README + LICENSE, sin instalar.
+- `RustySnip-<versión>-setup.zip` — instalador por usuario sin administrador:
+  descomprimir y ejecutar `install.ps1` (copia a `%LOCALAPPDATA%\Programs\RustySnip`,
+  accesos directos y entrada en *Aplicaciones*; `-AutoStart` activa el inicio
+  con Windows). Desinstala desde Configuración o con `uninstall.ps1`.
+  Si Inno Setup (`iscc`) está en el PATH, el mismo script genera además
+  `RustySnip-Setup.exe` desde `installer\RustySnip.iss`.
+- `SHA256SUMS.txt` — hashes SHA-256 de los artefactos, para subirlos junto al release.
+
+**Publicar en GitHub (manual):** crear el tag/release desde la web, subir los
+ZIP de `dist\` + `SHA256SUMS.txt`, y fijar la imagen de social preview
+(`rusty-snip-github-social.png`, 1280×640) en *Settings → General → Social
+preview* (no se puede hacer por commit). El binario no está firmado: sin
+certificado de código, SmartScreen puede mostrar una advertencia la primera vez.
+
 ## Limitaciones conocidas
 
 - **Escritorio seguro de UAC y pantalla de bloqueo**: no se pueden capturar.
@@ -196,6 +231,10 @@ Ajustes. Los registros (sin capturas ni textos) quedan en
   monitor (un viewport por monitor). El recorte en sí sí cruza monitores sin
   problema (p. ej. con pantalla completa en modo escritorio virtual), pero un
   arrastre a mano no continúa al monitor vecino; usa el teclado o cambia de monitor.
+- **Borde de selección**: el código lo dibuja en cada frame, pero en capturas
+  DXGI sintéticas no siempre se aprecia; si al arrastrar con el ratón real no
+  lo ves, dímelo (la captura en sí es correcta: el oscurecimiento y el
+  resultado al soltar funcionan).
 - **Barra de modos**: se muestra en el monitor principal; en el resto de monitores
   puedes cambiar de modo con las teclas `R`/`L`/`V`/`P`.
 - **Forma libre (visual)**: durante el dibujo la zona interior se ve oscurecida

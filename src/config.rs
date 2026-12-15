@@ -53,6 +53,9 @@ pub struct CaptureCfg {
     /// en `%APPDATA%\RustySnip\history\` aunque el autoguardado esté apagado.
     #[serde(default)]
     pub recent_history: bool,
+    /// Arrancar con Windows (Hito 5, HKCU\...\Run, sin administrador).
+    #[serde(default)]
+    pub auto_start: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,6 +100,7 @@ impl Default for Config {
                 default_mode: "rectangle".to_string(),
                 fullscreen_scope: "current_monitor".to_string(),
                 recent_history: false,
+                auto_start: false,
             },
             storage: StorageCfg {
                 image_format: "png".to_string(),
