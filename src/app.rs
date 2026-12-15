@@ -13,9 +13,11 @@ use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use image::RgbaImage;
 use tray_icon::{MouseButton, TrayIconEvent, menu::MenuEvent};
 
+use crate::annotations::{Annotation, ShapeKind};
 use crate::capture::{MonitorCapture, WindowInfo, capture_all_monitors, list_windows, window_at};
 use crate::clipboard;
 use crate::config::Config;
+use crate::editor::{ActiveDraw, EMOJI_PRESETS, EditorState, Tool};
 use crate::geometry::{LogicalPoint, PhysicalPoint, PhysicalRect};
 use crate::hotkeys::{CaptureHotkey, format_hotkey, parse_hotkey};
 use crate::i18n::{Language, Strings, strings};
@@ -43,6 +45,19 @@ enum AppState {
     HideThenCapture { until: Instant },
     /// Overlay visible sobre la pantalla congelada.
     Selecting,
+    /// Editor abierto sobre la captura ya copiada/guardada (Hito 2).
+    Editing,
+}
+
+/// Acción que pide la UI del editor y se ejecuta fuera del préstamo del editor.
+#[derive(Clone, Copy, PartialEq)]
+enum EditorAction {
+    None,
+    NewCapture,
+    Copy,
+    Save,
+    SaveAs,
+    Close,
 }
 
 /// Resultado que el overlay deja para procesar al terminar el pase de UI.
@@ -90,6 +105,7 @@ pub struct RustySnipApp {
     hotkey_edit: String,
     folder_edit: String,
     session: Option<Session>,
+    editor: Option<EditorState>,
     pending_outcome: Option<OverlayOutcome>,
     texture_counter: u64,
 }
@@ -151,6 +167,7 @@ impl RustySnipApp {
             status: texts.ready.to_string(),
             notice,
             session: None,
+            editor: None,
             pending_outcome: None,
             texture_counter: 0,
         }
@@ -350,6 +367,14 @@ impl RustySnipApp {
     fn finish_capture(&mut self, ctx: &egui::Context, image: RgbaImage) {
         let english = Language::from_code(&self.config.ui.language) == Language::En;
         let dynamic = image::DynamicImage::ImageRgba8(image);
+        // Si hay editor, la captura original se conserva para anotarla;
+        // copiar/guardar de abajo trabajan sobre la misma foto.
+        let editor_image: Option<RgbaImage> = if self.config.capture.open_editor {
+            dynamic.as_rgba8().cloned()
+        } else {
+            None
+        };
+        let mut saved_path: Option<std::path::PathBuf> = None;
         let mut notes: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
 
@@ -377,11 +402,14 @@ impl RustySnipApp {
         if self.config.capture.auto_save {
             let dir = resolve_image_dir(&self.config);
             match save_png(&dynamic, &dir, local_now()) {
-                Ok(path) => notes.push(format!(
-                    "{}: {}",
-                    if english { "Saved" } else { "Guardado" },
-                    path.display()
-                )),
+                Ok(path) => {
+                    notes.push(format!(
+                        "{}: {}",
+                        if english { "Saved" } else { "Guardado" },
+                        path.display()
+                    ));
+                    saved_path = Some(path);
+                }
                 Err(e) => errors.push(format!("{e}")),
             }
         }
@@ -399,6 +427,21 @@ impl RustySnipApp {
                 "errores al terminar la captura: {}",
                 self.notice.as_deref().unwrap_or_default()
             );
+        }
+
+        if let Some(editor_image) = editor_image {
+            // Abrir el editor (Hito 2) con la foto ya copiada/guardada.
+            // "Guardar" desde el editor sobrescribirá el archivo automático.
+            let mut editor = EditorState::new(editor_image);
+            editor.last_saved_path = saved_path;
+            editor.status = self.status.clone();
+            self.editor = Some(editor);
+            self.state = AppState::Editing;
+            self.settings_open = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1180.0, 800.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else if !errors.is_empty() {
             self.open_settings(ctx);
         }
     }
@@ -436,15 +479,28 @@ impl eframe::App for RustySnipApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint_after(Duration::from_millis(16));
 
-        // Cerrar la ventana de ajustes = ocultarla en la bandeja, no salir.
-        if self.settings_open && ctx.input(|i| i.viewport().close_requested()) {
-            self.settings_open = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Cerrar ajustes o el editor = volver a la bandeja, no salir.
+        if (self.settings_open
+            || self.state == AppState::Editing
+            || matches!(self.state, AppState::Countdown { .. }))
+            && ctx.input(|i| i.viewport().close_requested())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.state == AppState::Editing {
+                self.close_editor(&ctx);
+            } else {
+                if matches!(self.state, AppState::Countdown { .. }) {
+                    self.state = AppState::Idle;
+                }
+                self.hide_root(&ctx);
+            }
         }
 
         let root_visible = ctx.input(|i| i.viewport().visible()) == Some(true);
-        if root_visible && (self.settings_open || matches!(self.state, AppState::Countdown { .. }))
+        if root_visible
+            && (self.settings_open
+                || self.state == AppState::Editing
+                || matches!(self.state, AppState::Countdown { .. }))
         {
             self.root_ui(ui);
         }
@@ -487,6 +543,11 @@ impl RustySnipApp {
                     );
                     ui.label("Esc");
                 });
+                return;
+            }
+            if self.state == AppState::Editing {
+                let action = self.editor_ui(ui);
+                self.handle_editor_action(&ctx, action);
                 return;
             }
             if self.settings_open {
@@ -542,6 +603,10 @@ impl RustySnipApp {
                 }
                 ui.checkbox(&mut self.config.capture.copy_to_clipboard, texts.copy_label);
                 ui.checkbox(&mut self.config.capture.auto_save, texts.autosave_label);
+                ui.checkbox(
+                    &mut self.config.capture.open_editor,
+                    texts.open_editor_label,
+                );
                 egui::ComboBox::from_label(texts.default_mode_label)
                     .selected_text(match self.config.capture.default_mode.as_str() {
                         "freeform" => texts.mode_freeform,
@@ -1050,6 +1115,572 @@ impl RustySnipApp {
         }
     }
 
+    // -- Editor (Hito 2) -----------------------------------------------------
+
+    fn close_editor(&mut self, ctx: &egui::Context) {
+        self.editor = None;
+        self.state = AppState::Idle;
+        self.hide_root(ctx);
+        self.status = self.texts().ready.to_string();
+    }
+
+    fn handle_editor_action(&mut self, ctx: &egui::Context, action: EditorAction) {
+        match action {
+            EditorAction::None => {}
+            EditorAction::Close => self.close_editor(ctx),
+            EditorAction::NewCapture => {
+                self.close_editor(ctx);
+                self.begin_capture(ctx);
+            }
+            EditorAction::Copy => {
+                let english = Language::from_code(&self.config.ui.language) == Language::En;
+                if let Some(editor) = &mut self.editor {
+                    let flat = editor.flattened().clone();
+                    editor.status = match clipboard::copy_image(&flat) {
+                        Ok(()) => {
+                            if english {
+                                "Copied with annotations".to_string()
+                            } else {
+                                "Copiado con las anotaciones".to_string()
+                            }
+                        }
+                        Err(e) => format!("{e}"),
+                    };
+                }
+            }
+            EditorAction::Save => self.save_editor(false),
+            EditorAction::SaveAs => self.save_editor(true),
+        }
+    }
+
+    fn save_editor(&mut self, as_dialog: bool) {
+        let english = Language::from_code(&self.config.ui.language) == Language::En;
+        let save_title = self.texts().save_as_action.to_string();
+        let default_dir = resolve_image_dir(&self.config);
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let flat = editor.flattened().clone();
+
+        if as_dialog {
+            let n = local_now();
+            let name = format!(
+                "RustySnip_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.png",
+                n.year, n.month, n.day, n.hour, n.minute, n.second
+            );
+            let Some(path) = rfd::FileDialog::new()
+                .set_title(save_title)
+                .set_file_name(name)
+                .add_filter("PNG", &["png"])
+                .add_filter("JPG", &["jpg", "jpeg"])
+                .add_filter("BMP", &["bmp"])
+                .save_file()
+            else {
+                return;
+            };
+            match save_export_image(&flat, &path) {
+                Ok(()) => {
+                    editor.status = format!(
+                        "{}: {}",
+                        if english { "Saved" } else { "Guardado" },
+                        path.display()
+                    );
+                    editor.last_saved_path = Some(path);
+                }
+                Err(e) => editor.status = e,
+            }
+        } else if let Some(path) = editor.last_saved_path.clone() {
+            // "Guardar": sobrescribe el archivo automático de esta captura,
+            // ahora ya con las anotaciones.
+            match save_export_image(&flat, &path) {
+                Ok(()) => {
+                    editor.status = format!(
+                        "{}: {}",
+                        if english { "Saved" } else { "Guardado" },
+                        path.display()
+                    );
+                }
+                Err(e) => editor.status = e,
+            }
+        } else {
+            let dynamic = image::DynamicImage::ImageRgba8(flat);
+            match save_png(&dynamic, &default_dir, local_now()) {
+                Ok(path) => {
+                    editor.status = format!(
+                        "{}: {}",
+                        if english { "Saved" } else { "Guardado" },
+                        path.display()
+                    );
+                    editor.last_saved_path = Some(path);
+                }
+                Err(e) => editor.status = format!("{e}"),
+            }
+        }
+    }
+
+    fn editor_ui(&mut self, ui: &mut Ui) -> EditorAction {
+        let ctx = ui.ctx().clone();
+        let texts = self.texts();
+        let mut action = EditorAction::None;
+        let Some(editor) = self.editor.as_mut() else {
+            return action;
+        };
+
+        // Atajos del editor (no mientras se escribe en un campo de texto).
+        if !ctx.memory(|m| m.focused().is_some()) {
+            let (ctrl, shift) = ctx.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+            if ctrl && ctx.input(|i| i.key_pressed(Key::C)) {
+                action = EditorAction::Copy;
+            } else if ctrl && ctx.input(|i| i.key_pressed(Key::S)) {
+                action = EditorAction::Save;
+            } else if ctrl && ctx.input(|i| i.key_pressed(Key::Z)) {
+                if shift {
+                    editor.redo();
+                } else {
+                    editor.undo();
+                }
+            } else if ctrl && ctx.input(|i| i.key_pressed(Key::Y)) {
+                editor.redo();
+            } else if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                if editor.active.is_some() {
+                    editor.active = None;
+                } else {
+                    action = EditorAction::Close;
+                }
+            }
+        }
+
+        ui.vertical(|ui| {
+            // Barra de herramientas.
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(texts.new_capture_button).clicked() {
+                    action = EditorAction::NewCapture;
+                }
+                ui.separator();
+                for (tool, label) in [
+                    (Tool::Pen, texts.tool_pen),
+                    (Tool::Highlighter, texts.tool_highlighter),
+                    (Tool::Eraser, texts.tool_eraser),
+                    (Tool::Line, texts.tool_line),
+                    (Tool::Arrow, texts.tool_arrow),
+                    (Tool::Rectangle, texts.tool_rect),
+                    (Tool::Ellipse, texts.tool_ellipse),
+                    (Tool::Text, texts.tool_text),
+                    (Tool::Emoji, texts.tool_emoji),
+                    (Tool::Pixelate, texts.tool_pixelate),
+                    (Tool::Redaction, texts.tool_redaction),
+                    (Tool::Crop, texts.tool_crop),
+                    (Tool::Pan, texts.tool_pan),
+                ] {
+                    if ui
+                        .selectable_label(editor.settings.tool == tool, label)
+                        .clicked()
+                    {
+                        editor.settings.tool = tool;
+                        editor.active = None;
+                    }
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(editor.history.can_undo(), egui::Button::new(texts.undo))
+                    .clicked()
+                {
+                    editor.undo();
+                }
+                if ui
+                    .add_enabled(editor.history.can_redo(), egui::Button::new(texts.redo))
+                    .clicked()
+                {
+                    editor.redo();
+                }
+                if ui.button(texts.clear_annotations).clicked() {
+                    editor.clear_annotations();
+                }
+                ui.separator();
+                ui.label(texts.color_label);
+                egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut editor.settings.color,
+                    egui::color_picker::Alpha::OnlyBlend,
+                );
+                ui.separator();
+                if ui.button(texts.copy_action).clicked() {
+                    action = EditorAction::Copy;
+                }
+                if ui.button(texts.save_action).clicked() {
+                    action = EditorAction::Save;
+                }
+                if ui.button(texts.save_as_action).clicked() {
+                    action = EditorAction::SaveAs;
+                }
+                if ui.button(texts.close_editor).clicked() {
+                    action = EditorAction::Close;
+                }
+                ui.separator();
+                if ui.button(texts.fit_zoom).clicked() {
+                    editor.reset_view();
+                }
+                ui.label(format!("{}%", (editor.zoom * 100.0).round() as i32));
+            });
+
+            // Controles propios de la herramienta activa.
+            match editor.settings.tool {
+                Tool::Text => {
+                    ui.horizontal(|ui| {
+                        ui.label(texts.text_label);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut editor.settings.text)
+                                .desired_width(220.0),
+                        );
+                        ui.label(texts.size_label);
+                        ui.add(egui::Slider::new(
+                            &mut editor.settings.text_size,
+                            12.0..=160.0,
+                        ));
+                    });
+                }
+                Tool::Emoji => {
+                    ui.horizontal_wrapped(|ui| {
+                        for emoji in EMOJI_PRESETS {
+                            if ui
+                                .selectable_label(editor.settings.emoji == *emoji, *emoji)
+                                .clicked()
+                            {
+                                editor.settings.emoji = (*emoji).to_string();
+                            }
+                        }
+                        ui.label(texts.size_label);
+                        ui.add(egui::Slider::new(
+                            &mut editor.settings.text_size,
+                            16.0..=200.0,
+                        ));
+                    });
+                }
+                Tool::Pixelate => {
+                    ui.horizontal(|ui| {
+                        ui.label(texts.block_label);
+                        ui.add(egui::Slider::new(&mut editor.settings.block, 4..=64));
+                    });
+                }
+                Tool::Pen
+                | Tool::Highlighter
+                | Tool::Eraser
+                | Tool::Line
+                | Tool::Arrow
+                | Tool::Rectangle
+                | Tool::Ellipse => {
+                    ui.horizontal(|ui| {
+                        ui.label(texts.width_label);
+                        ui.add(egui::Slider::new(&mut editor.settings.width, 1.0..=60.0));
+                    });
+                }
+                _ => {}
+            }
+            if !editor.status.is_empty() {
+                let status = editor.status.clone();
+                ui.label(egui::RichText::new(status).weak());
+            }
+
+            // Lienzo.
+            let avail = ui.available_rect_before_wrap();
+            let img_w = editor.original.width().max(1) as f32;
+            let img_h = editor.original.height().max(1) as f32;
+            let fit = (avail.width() / img_w)
+                .min(avail.height() / img_h)
+                .max(0.001);
+            let mut scale = fit * editor.zoom;
+            let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+            let (ctrl_down, wheel_y, space_down) = ctx.input(|i| {
+                (
+                    i.modifiers.ctrl,
+                    i.smooth_scroll_delta.y,
+                    i.keys_down.contains(&Key::Space),
+                )
+            });
+
+            let mut origin =
+                avail.center() - Vec2::new(img_w * scale, img_h * scale) / 2.0 + editor.pan;
+            if ctrl_down
+                && wheel_y != 0.0
+                && let Some(cursor) = pointer_pos
+            {
+                let image_point = (cursor - origin) / scale;
+                editor.zoom =
+                    (editor.zoom * if wheel_y > 0.0 { 1.12 } else { 0.89 }).clamp(0.05, 10.0);
+                scale = fit * editor.zoom;
+                origin = cursor - image_point * scale;
+                editor.pan =
+                    origin - (avail.center() - Vec2::new(img_w * scale, img_h * scale) / 2.0);
+            }
+            let display_rect = Rect::from_min_size(origin, Vec2::new(img_w * scale, img_h * scale));
+
+            ctx.set_cursor_icon(match editor.settings.tool {
+                Tool::Pan => CursorIcon::Grab,
+                _ => CursorIcon::Crosshair,
+            });
+            ui.painter()
+                .rect_filled(avail, CornerRadius::ZERO, Color32::from_gray(28));
+            let texture = editor.texture(&ctx);
+            ui.painter().image(
+                texture.id(),
+                display_rect,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            ui.painter().rect_stroke(
+                display_rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, Color32::from_black_alpha(160)),
+                egui::StrokeKind::Middle,
+            );
+
+            let response = ui.allocate_rect(avail, egui::Sense::click_and_drag());
+            let image_pt = pointer_pos.map(|p| {
+                canvas_to_image(
+                    p,
+                    display_rect,
+                    scale,
+                    editor.original.width(),
+                    editor.original.height(),
+                )
+            });
+            let panning = editor.settings.tool == Tool::Pan || space_down;
+
+            if panning {
+                if response.dragged() {
+                    editor.pan += response.drag_delta();
+                }
+            } else if let Some(pt) = image_pt {
+                match editor.settings.tool {
+                    Tool::Pen | Tool::Highlighter => {
+                        if response.drag_started() {
+                            editor.active = Some(ActiveDraw::Stroke(vec![pt]));
+                        }
+                        if response.dragged()
+                            && let Some(ActiveDraw::Stroke(points)) = &mut editor.active
+                            && points.last().is_none_or(|last| {
+                                let dx = (last.x - pt.x) as f32;
+                                let dy = (last.y - pt.y) as f32;
+                                dx * dx + dy * dy >= 1.0
+                            })
+                        {
+                            points.push(pt);
+                        }
+                        if response.drag_stopped()
+                            && let Some(ActiveDraw::Stroke(points)) = editor.active.take()
+                        {
+                            let color = editor.settings.effective_color();
+                            let width = editor.settings.width;
+                            let ann = if editor.settings.tool == Tool::Pen {
+                                Annotation::Stroke {
+                                    points,
+                                    color,
+                                    width,
+                                }
+                            } else {
+                                Annotation::Highlight {
+                                    points,
+                                    color,
+                                    width,
+                                }
+                            };
+                            editor.add_annotation(ann);
+                        }
+                    }
+                    Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse => {
+                        if response.drag_started() {
+                            editor.active = Some(ActiveDraw::Shape { from: pt, to: pt });
+                        }
+                        if response.dragged()
+                            && let Some(ActiveDraw::Shape { to, .. }) = &mut editor.active
+                        {
+                            *to = pt;
+                        }
+                        if response.drag_stopped()
+                            && let Some(ActiveDraw::Shape { from, to }) = editor.active.take()
+                            && (from.x != to.x || from.y != to.y)
+                        {
+                            let kind = match editor.settings.tool {
+                                Tool::Line => ShapeKind::Line,
+                                Tool::Arrow => ShapeKind::Arrow,
+                                Tool::Ellipse => ShapeKind::Ellipse,
+                                _ => ShapeKind::Rect,
+                            };
+                            editor.add_annotation(Annotation::Shape {
+                                kind,
+                                from,
+                                to,
+                                color: editor.settings.effective_color(),
+                                width: editor.settings.width,
+                            });
+                        }
+                    }
+                    Tool::Pixelate | Tool::Redaction | Tool::Crop => {
+                        if response.drag_started() {
+                            editor.active = Some(ActiveDraw::Rect { from: pt, to: pt });
+                        }
+                        if response.dragged()
+                            && let Some(ActiveDraw::Rect { to, .. }) = &mut editor.active
+                        {
+                            *to = pt;
+                        }
+                        if response.drag_stopped()
+                            && let Some(ActiveDraw::Rect { from, to }) = editor.active.take()
+                        {
+                            let rect = crate::geometry::rect_from_points(from, to);
+                            match editor.settings.tool {
+                                Tool::Pixelate => {
+                                    editor.add_annotation(Annotation::Pixelate {
+                                        rect,
+                                        block: editor.settings.block,
+                                    });
+                                }
+                                Tool::Redaction => {
+                                    editor.add_annotation(Annotation::Redaction {
+                                        rect,
+                                        color: [0, 0, 0, 255],
+                                    });
+                                }
+                                _ => {
+                                    if rect.width >= 2 && rect.height >= 2 {
+                                        editor.apply_crop(rect);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Tool::Text => {
+                        if response.clicked() && !editor.settings.text.trim().is_empty() {
+                            let ann = Annotation::Text {
+                                pos: pt,
+                                text: editor.settings.text.clone(),
+                                size: editor.settings.text_size,
+                                color: editor.settings.color_rgba(),
+                            };
+                            editor.add_annotation(ann);
+                        }
+                    }
+                    Tool::Emoji => {
+                        if response.clicked() {
+                            let ann = Annotation::Emoji {
+                                pos: pt,
+                                emoji: editor.settings.emoji.clone(),
+                                size: editor.settings.text_size,
+                            };
+                            editor.add_annotation(ann);
+                        }
+                    }
+                    Tool::Eraser => {
+                        if response.clicked() || response.dragged() {
+                            let radius = (editor.settings.width / 2.0).max(4.0);
+                            if let Some(index) = editor.hit_index(pt, radius) {
+                                editor.remove_annotation(index);
+                            }
+                        }
+                    }
+                    Tool::Pan => {}
+                }
+            }
+
+            // Vista previa del dibujo en curso (aún no confirmada).
+            if let Some(active) = &editor.active {
+                let painter = ui.painter();
+                let col = col32(editor.settings.effective_color());
+                match active {
+                    ActiveDraw::Stroke(points) => {
+                        let w = (editor.settings.width * scale).max(1.0);
+                        if points.len() == 1 {
+                            painter.circle(
+                                to_display(points[0], display_rect, scale),
+                                w / 2.0,
+                                col,
+                                Stroke::NONE,
+                            );
+                        }
+                        for pair in points.windows(2) {
+                            painter.line_segment(
+                                [
+                                    to_display(pair[0], display_rect, scale),
+                                    to_display(pair[1], display_rect, scale),
+                                ],
+                                Stroke::new(w, col),
+                            );
+                        }
+                    }
+                    ActiveDraw::Shape { from, to } => {
+                        let (a, b) = (
+                            to_display(*from, display_rect, scale),
+                            to_display(*to, display_rect, scale),
+                        );
+                        let w = (editor.settings.width * scale).max(1.0);
+                        match editor.settings.tool {
+                            Tool::Ellipse => {
+                                let center = a + (b - a) / 2.0;
+                                let rx = ((b.x - a.x) / 2.0).abs();
+                                let ry = ((b.y - a.y) / 2.0).abs();
+                                let steps = 72;
+                                let at = |i: usize| {
+                                    let t = i as f32 / steps as f32 * std::f32::consts::TAU;
+                                    Pos2::new(center.x + rx * t.cos(), center.y + ry * t.sin())
+                                };
+                                for i in 0..steps {
+                                    painter.line_segment([at(i), at(i + 1)], Stroke::new(w, col));
+                                }
+                            }
+                            Tool::Rectangle => {
+                                painter.rect_stroke(
+                                    Rect::from_two_pos(a, b),
+                                    CornerRadius::ZERO,
+                                    Stroke::new(w, col),
+                                    egui::StrokeKind::Middle,
+                                );
+                            }
+                            Tool::Arrow => {
+                                painter.line_segment([a, b], Stroke::new(w, col));
+                                let dir = b - a;
+                                let len = dir.length().max(0.001);
+                                let dir = dir / len;
+                                let head = (w * 3.0).max(12.0 * scale).min(len * 0.45 + 4.0);
+                                for sign in [-1.0f32, 1.0] {
+                                    let ang = 0.45 * sign;
+                                    let rot = Vec2::new(
+                                        dir.x * ang.cos() - dir.y * ang.sin(),
+                                        dir.x * ang.sin() + dir.y * ang.cos(),
+                                    );
+                                    painter.line_segment([b, b - rot * head], Stroke::new(w, col));
+                                }
+                            }
+                            _ => {
+                                painter.line_segment([a, b], Stroke::new(w, col));
+                            }
+                        }
+                    }
+                    ActiveDraw::Rect { from, to } => {
+                        let rect = Rect::from_two_pos(
+                            to_display(*from, display_rect, scale),
+                            to_display(*to, display_rect, scale),
+                        );
+                        let (fill, stroke) = match editor.settings.tool {
+                            Tool::Pixelate => {
+                                (Color32::from_rgba_unmultiplied(255, 138, 0, 70), ACCENT)
+                            }
+                            Tool::Redaction => (Color32::from_black_alpha(170), Color32::WHITE),
+                            _ => (Color32::TRANSPARENT, ACCENT),
+                        };
+                        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+                        painter.rect_stroke(
+                            rect,
+                            CornerRadius::ZERO,
+                            Stroke::new(2.0, stroke),
+                            egui::StrokeKind::Middle,
+                        );
+                    }
+                }
+            }
+        });
+        action
+    }
+
     fn draw_toolbar(&mut self, ui: &mut Ui, avail: Rect) {
         let texts = self.texts();
         let mode = self
@@ -1112,6 +1743,52 @@ fn to_logical(p: Pos2) -> LogicalPoint {
 
 fn to_pos2(p: LogicalPoint) -> Pos2 {
     Pos2::new(p.x, p.y)
+}
+
+/// Punto de imagen (píxeles) a posición en pantalla dentro del lienzo.
+fn to_display(p: PhysicalPoint, display_rect: Rect, scale: f32) -> Pos2 {
+    display_rect.min + Vec2::new((p.x as f32 + 0.5) * scale, (p.y as f32 + 0.5) * scale)
+}
+
+/// Posición en pantalla a píxel de imagen (acotado a la imagen).
+fn canvas_to_image(
+    pos: Pos2,
+    display_rect: Rect,
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> PhysicalPoint {
+    let x = (((pos.x - display_rect.min.x) / scale).round() as i32)
+        .clamp(0, (width.saturating_sub(1)) as i32);
+    let y = (((pos.y - display_rect.min.y) / scale).round() as i32)
+        .clamp(0, (height.saturating_sub(1)) as i32);
+    PhysicalPoint::new(x, y)
+}
+
+fn col32(c: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+
+/// Guarda la imagen exportada respetando la extensión (PNG/JPG/BMP).
+/// En JPG el alfa se compone sobre blanco (spec §3.4).
+fn save_export_image(rgba: &RgbaImage, path: &std::path::Path) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let dynamic = if ext == "jpg" || ext == "jpeg" {
+        let mut out = image::RgbImage::new(rgba.width(), rgba.height());
+        for (x, y, px) in rgba.enumerate_pixels() {
+            let a = px[3] as u32;
+            let blend = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+            out.put_pixel(x, y, image::Rgb([blend(px[0]), blend(px[1]), blend(px[2])]));
+        }
+        image::DynamicImage::ImageRgb8(out)
+    } else {
+        image::DynamicImage::ImageRgba8(rgba.clone())
+    };
+    dynamic.save(path).map_err(|e| e.to_string())
 }
 
 fn clamp_point(p: Pos2, rect: Rect) -> Pos2 {

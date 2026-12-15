@@ -10,6 +10,10 @@ fn defaults_match_spec() {
     assert_eq!(cfg.capture.delay_seconds, 0);
     assert!(cfg.capture.copy_to_clipboard);
     assert!(cfg.capture.auto_save);
+    assert!(
+        cfg.capture.open_editor,
+        "el editor se abre por defecto (Hito 2)"
+    );
     assert_eq!(cfg.capture.default_mode, "rectangle");
     assert_eq!(cfg.ui.language, "es");
 }

@@ -11,10 +11,10 @@ copia al portapapeles (y se guarda en disco si quieres).
 
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
-> **Estado: Hito 1 (MVP de captura).** La especificación completa está en
-> [`docs/especificacion.md`](docs/especificacion.md). El editor (Hito 2), el OCR
-> (Hito 3) y el vídeo/GIF (Hito 4) están reservados en la arquitectura, pero
-> **todavía no están construidos**.
+> **Estado: Hito 2 (editor) implementado.** La especificación completa está en
+> [`docs/especificacion.md`](docs/especificacion.md). El OCR (Hito 3) y el
+> vídeo/GIF (Hito 4) están reservados en la arquitectura, pero **todavía no
+> están construidos**.
 
 ## Qué hace esta versión
 
@@ -35,6 +35,15 @@ Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu 
 - Interfaz en español, preparada para inglés (`ui.language = "en"`).
 - Icono propio oscuro glossy con rayo naranja (pack de `assets/`); el icono de
   bandeja cambia a blanco sobre tema oscuro de Windows.
+- **Editor tras cada captura** (desactivable en Ajustes): la captura ya va
+  copiada y guardada; el editor añade anotaciones **no destructivas** —
+  lápiz, resaltador semitransparente, línea, flecha, rectángulo, elipse,
+  texto, emojis, pixelar y tachar zonas sensibles — con deshacer/rehacer,
+  borrador por anotación, recorte posterior y zoom (`Ctrl`+rueda), más
+  desplazamiento con la herramienta *Mover vista* o `Espacio`+arrastre.
+  Al copiar o guardar se queman las anotaciones a resolución nativa:
+  lo que ves es lo que exportas. Cerrar el editor no borra el archivo
+  automático ya creado.
 
 ### Controles durante la selección
 
@@ -45,6 +54,19 @@ Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu 
 | Mover/ajustar con teclado | Flechas mueven · `Mayús`+flechas cambian el tamaño · `Enter` confirma |
 | Cancelar | `Esc` o clic derecho |
 | Confirmar | Soltar el clic (rectángulo/forma libre) o clic (ventana/pantalla) |
+
+### Controles del editor
+
+| Acción | Gesto |
+|---|---|
+| Dibujar / colocar | Arrastrar (formas, pixelar, tachar, recortar) o clic (texto, emoji) |
+| Copiar con anotaciones | Botón *Copiar* o `Ctrl+C` |
+| Guardar (`Ctrl+S`) | Sobrescribe el archivo automático de esta captura, ya anotado |
+| Guardar como | Diálogo PNG/JPG/BMP (el JPG compone el fondo sobre blanco) |
+| Deshacer / Rehacer | `Ctrl+Z` · `Ctrl+Shift+Z` o `Ctrl+Y` |
+| Zoom | `Ctrl`+rueda del ratón (sobre el cursor) o botón *Encajar* |
+| Desplazar vista | Herramienta *Mover vista* o `Espacio`+arrastre |
+| Cerrar editor | Botón *Cerrar editor*, `Esc` o la `X` (vuelve a la bandeja) |
 
 ## Cómo probarlo
 
@@ -61,10 +83,13 @@ Qué deberías ver:
 2. Pulsa `Ctrl+Shift+S` (o clic izquierdo en el icono de la bandeja): la pantalla
    se oscurece unos instantes y aparece la barra de modos arriba en el monitor principal.
 3. Arrastra un rectángulo: verás el marco naranja y la etiqueta con el tamaño en
-   píxeles (p. ej. `1280 × 720`). Al soltar, la captura se copia al portapapeles
-   y se guarda en `Imágenes\Capturas de pantalla` como
-   `RustySnip_2026-12-15_13-51-07.png`.
-4. Pégala con `Ctrl+V` en Paint, Word, Discord o el navegador.
+   píxeles (p. ej. `1280 × 720`). Al soltar, la captura se copia al portapapeles,
+   se guarda en `Imágenes\Capturas de pantalla` como
+   `RustySnip_2026-12-15_13-51-07.png` y se abre el editor encima.
+4. En el editor añade anotaciones (flecha, texto, pixelado…) y pulsa *Copiar*
+   o *Guardar* para aplicarlas; cierra el editor con `Esc` y pega con
+   `Ctrl+V` en Paint, Word, Discord o el navegador. (Si no quieres el editor,
+   desmarca *Abrir el editor después de capturar* en Ajustes.)
 5. Repite probando `L` (forma libre), `V` (ventana) y `P` (pantalla completa).
    Con `Esc` no debe pasar nada: ni archivo nuevo ni cambio en el portapapeles.
 6. Doble clic en el icono de la bandeja → Ajustes: cambia el atajo, el retraso
@@ -94,7 +119,7 @@ ocr_region    = "Ctrl+Shift+T"   # Hito 3: reservado, aún no se registra
 delay_seconds = 0
 copy_to_clipboard = true
 auto_save = true
-open_editor = false              # Hito 2
+open_editor = true               # abrir el editor tras capturar
 include_cursor = false
 default_mode = "rectangle"
 fullscreen_scope = "current_monitor"
@@ -137,13 +162,25 @@ Ajustes. Los registros (sin capturas ni textos) quedan en
   aplicación concreta no aceptara el pegado, dímelo y se añade el formato PNG.
 - **Firma de código**: el binario no está firmado; SmartScreen puede avisar la
   primera vez. Es lo habitual en herramientas locales sin certificado.
+- **Editor — emojis a color**: la vista previa puede mostrar el emoji a color,
+  pero al exportar se dibuja la silueta monocroma de la fuente de emoji de
+  Windows (la ruta de rasterizado no compone glifos de color).
+- **Editor — texto**: se dibuja con la fuente del sistema (Segoe UI/Arial de
+  `C:\Windows\Fonts`); si no existiera ninguna, el texto no se quema al exportar.
+- **Editor — recortar**: al recortar después de anotar, las anotaciones se
+  desplazan con la imagen pero el historial de deshacer se limpia.
+- **Editor — difuminado**: hay pixelado y tachado opaco; el difuminado suave
+  (blur) queda para una iteración posterior.
 
 ## Arquitectura en una frase
 
 `eframe` (viewports por monitor, siempre encima y transparentes) + `xcap` para
 congelar la foto + `global-hotkey` + `tray-icon` + `arboard`, con toda la
 geometría en píxeles físicos separada de los puntos lógicos de egui
-(`src/geometry.rs`, con tests de monitores negativos y DPI mixto).
+(`src/geometry.rs`, con tests de monitores negativos y DPI mixto). El editor
+guarda anotaciones vectoriales (`src/annotations.rs`) rasterizadas por el
+mismo código que pinta la vista previa —salvo el texto, con `ab_glyph`—, así
+que exportar es repetir el dibujo a resolución nativa.
 El detalle técnico y los hitos restantes están en
 [`docs/especificacion.md`](docs/especificacion.md).
 

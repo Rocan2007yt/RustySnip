@@ -42,7 +42,7 @@ pub struct CaptureCfg {
     pub delay_seconds: u8,
     pub copy_to_clipboard: bool,
     pub auto_save: bool,
-    /// Hito 2: abrir el editor tras capturar. En el Hito 1 no abre nada.
+    /// Abrir el editor tras capturar (Hito 2).
     pub open_editor: bool,
     pub include_cursor: bool,
     /// "rectangle" | "freeform" | "window" | "fullscreen"
@@ -85,7 +85,7 @@ impl Default for Config {
                 delay_seconds: 0,
                 copy_to_clipboard: true,
                 auto_save: true,
-                open_editor: false,
+                open_editor: true,
                 include_cursor: false,
                 default_mode: "rectangle".to_string(),
                 fullscreen_scope: "current_monitor".to_string(),

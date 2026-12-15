@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ab_glyph = "0.2.33"
 anyhow = "1.0.105"
 arboard = "3.7.0"
 dirs = "7.0.0"
