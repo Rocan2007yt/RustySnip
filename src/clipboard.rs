@@ -13,6 +13,15 @@ pub enum ClipboardError {
     Copy(String),
 }
 
+/// Copia texto plano (para OCR y para el selector de color).
+pub fn copy_text(text: &str) -> Result<(), ClipboardError> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| ClipboardError::Open(e.to_string()))?;
+    clipboard
+        .set_text(text.to_string())
+        .map_err(|e| ClipboardError::Copy(e.to_string()))
+}
+
 pub fn copy_image(image: &RgbaImage) -> Result<(), ClipboardError> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| ClipboardError::Open(e.to_string()))?;

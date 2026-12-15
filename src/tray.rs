@@ -12,6 +12,8 @@ use tray_icon::{
 use crate::i18n::Strings;
 
 pub const MENU_CAPTURE: &str = "capture";
+pub const MENU_OCR: &str = "ocr";
+pub const MENU_RECENT: &str = "recent";
 pub const MENU_SETTINGS: &str = "settings";
 pub const MENU_QUIT: &str = "quit";
 
@@ -54,17 +56,23 @@ pub fn build_tray(
 
     let menu = Menu::new();
     let capture_item = MenuItem::with_id(MENU_CAPTURE, texts.new_capture, true, None);
+    let ocr_item = MenuItem::with_id(MENU_OCR, texts.ocr_direct, true, None);
+    let recent_item = MenuItem::with_id(MENU_RECENT, texts.history_title, true, None);
     let settings_item = MenuItem::with_id(MENU_SETTINGS, texts.settings, true, None);
     let separator = PredefinedMenuItem::separator();
     let quit_item = MenuItem::with_id(MENU_QUIT, texts.exit, true, None);
-    for item in [&capture_item, &settings_item, &quit_item] {
-        menu.append(item)
-            .map_err(|e| TrayError::Build(e.to_string()))?;
-        if item.id() == capture_item.id() {
-            menu.append(&separator)
-                .map_err(|e| TrayError::Build(e.to_string()))?;
-        }
-    }
+    menu.append(&capture_item)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
+    menu.append(&ocr_item)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
+    menu.append(&recent_item)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
+    menu.append(&settings_item)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
+    menu.append(&separator)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
+    menu.append(&quit_item)
+        .map_err(|e| TrayError::Build(e.to_string()))?;
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))

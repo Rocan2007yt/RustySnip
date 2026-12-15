@@ -158,12 +158,14 @@ fn format_key(key: Code) -> String {
     }
 }
 
-/// Gestor del único atajo activo en esta entrega (el de captura).
-/// Los atajos de grabación/OCR del mañana se registrarán aquí mismo.
+/// Gestor de atajos globales: captura de imagen y OCR directo (Hito 3).
+/// El de grabación (Hito 4) se registrará aquí mismo cuando exista.
 pub struct CaptureHotkey {
     manager: GlobalHotKeyManager,
     current: Option<HotKey>,
     current_label: String,
+    ocr: Option<HotKey>,
+    ocr_label: String,
 }
 
 impl CaptureHotkey {
@@ -174,32 +176,24 @@ impl CaptureHotkey {
             manager,
             current: None,
             current_label: String::new(),
+            ocr: None,
+            ocr_label: String::new(),
         })
     }
 
-    /// Registra `hotkey`. Si el sistema lo rechaza, conserva el anterior.
+    /// Registra el atajo de captura. Si el sistema lo rechaza, conserva el anterior.
     pub fn register(&mut self, hotkey: HotKey) -> Result<(), HotkeyError> {
-        let label = format_hotkey(&hotkey);
-        if let Some(active) = self.current {
-            // Mismo atajo ya activo: nada que hacer.
-            let same = active.key == hotkey.key && active.mods == hotkey.mods;
-            if same {
-                return Ok(());
-            }
-        }
-        self.manager
-            .register(hotkey)
-            .map_err(|e| HotkeyError::Conflict(label.clone(), e.to_string()))?;
-        if let Some(previous) = self.current.take() {
-            // No debería fallar; si falla, el nuevo ya quedó activo y el
-            // anterior duplicado no molesta más allá del conflicto futuro.
-            if let Err(e) = self.manager.unregister(previous) {
-                tracing::warn!("no se pudo desregistrar el atajo anterior: {e}");
-            }
-        }
-        self.current = Some(hotkey);
-        self.current_label = label;
-        Ok(())
+        register_into(
+            &self.manager,
+            &mut self.current,
+            &mut self.current_label,
+            hotkey,
+        )
+    }
+
+    /// Registra el atajo de OCR directo. Igual: conserva el anterior si falla.
+    pub fn register_ocr(&mut self, hotkey: HotKey) -> Result<(), HotkeyError> {
+        register_into(&self.manager, &mut self.ocr, &mut self.ocr_label, hotkey)
     }
 
     pub fn current(&self) -> Option<HotKey> {
@@ -210,8 +204,45 @@ impl CaptureHotkey {
         &self.current_label
     }
 
-    /// Id del evento cuando se pulsa el atajo activo.
+    pub fn ocr_label(&self) -> &str {
+        &self.ocr_label
+    }
+
+    /// Id del evento cuando se pulsa el atajo de captura.
     pub fn active_id(&self) -> Option<u32> {
         self.current.map(|h| h.id())
     }
+
+    /// Id del evento cuando se pulsa el atajo de OCR directo.
+    pub fn ocr_id(&self) -> Option<u32> {
+        self.ocr.map(|h| h.id())
+    }
+}
+
+fn register_into(
+    manager: &GlobalHotKeyManager,
+    slot: &mut Option<HotKey>,
+    label_slot: &mut String,
+    hotkey: HotKey,
+) -> Result<(), HotkeyError> {
+    let label = format_hotkey(&hotkey);
+    if let Some(active) = *slot {
+        // Mismo atajo ya activo: nada que hacer.
+        if active.key == hotkey.key && active.mods == hotkey.mods {
+            return Ok(());
+        }
+    }
+    manager
+        .register(hotkey)
+        .map_err(|e| HotkeyError::Conflict(label.clone(), e.to_string()))?;
+    if let Some(previous) = slot.take() {
+        // No debería fallar; si falla, el nuevo ya quedó activo y el
+        // anterior duplicado no molesta más allá de un conflicto futuro.
+        if let Err(e) = manager.unregister(previous) {
+            tracing::warn!("no se pudo desregistrar el atajo anterior: {e}");
+        }
+    }
+    *slot = Some(hotkey);
+    *label_slot = label;
+    Ok(())
 }

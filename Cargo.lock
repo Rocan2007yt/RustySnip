@@ -4194,6 +4194,7 @@ dependencies = [
  "egui",
  "global-hotkey",
  "image",
+ "pollster",
  "rfd",
  "serde",
  "thiserror 2.0.21",

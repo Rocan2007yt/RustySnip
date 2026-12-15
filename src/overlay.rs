@@ -12,6 +12,8 @@ pub enum CaptureMode {
     Freeform,
     Window,
     Fullscreen,
+    /// Pipeta de color sobre la pantalla congelada (Hito 3).
+    ColorPicker,
 }
 
 impl CaptureMode {
@@ -20,6 +22,7 @@ impl CaptureMode {
             "freeform" => Self::Freeform,
             "window" => Self::Window,
             "fullscreen" => Self::Fullscreen,
+            "color" => Self::ColorPicker,
             _ => Self::Rectangle,
         }
     }
@@ -30,6 +33,7 @@ impl CaptureMode {
             CaptureMode::Freeform => "freeform",
             CaptureMode::Window => "window",
             CaptureMode::Fullscreen => "fullscreen",
+            CaptureMode::ColorPicker => "color",
         }
     }
 }
@@ -41,6 +45,12 @@ pub enum ConfirmedSelection {
     Rect(PhysicalRect),
     /// Polígono de forma libre en píxeles físicos globales.
     Polygon(Vec<PhysicalPoint>),
+    /// Rectángulo con marcado rápido: trazos a mano alzada ya en píxeles
+    /// físicos globales (se aplican sobre el recorte al confirmar).
+    Marked {
+        rect: PhysicalRect,
+        strokes: Vec<Vec<PhysicalPoint>>,
+    },
 }
 
 /// Estado de la selección en curso. Los puntos de arrastre son **lógicos y
@@ -57,6 +67,18 @@ pub struct SelectionSession {
     /// Selección por teclado (viewport activo): origen y esquina opuesta.
     pub keyboard_start: Option<LogicalPoint>,
     pub keyboard_end: Option<LogicalPoint>,
+    /// Marcado rápido activado (Hito 3): tras arrastrar el rectángulo,
+    /// permite dibujar trazos sobre él antes de confirmar.
+    pub marking_enabled: bool,
+    /// Rectángulo completado en espera de marcado (físico y lógico local).
+    pub mark_rect: Option<PhysicalRect>,
+    pub mark_rect_local: Option<LogicalRect>,
+    /// Trazos de marcado ya terminados (lógicos locales al viewport).
+    pub mark_strokes: Vec<Vec<LogicalPoint>>,
+    /// Trazo en curso.
+    pub mark_current: Option<Vec<LogicalPoint>>,
+    /// La barra flotante pidió confirmar el marcado.
+    pub mark_confirm_requested: bool,
 }
 
 impl SelectionSession {
@@ -78,6 +100,16 @@ impl SelectionSession {
         self.freeform_local.clear();
         self.keyboard_start = None;
         self.keyboard_end = None;
+        self.clear_marking();
+    }
+
+    /// Abandona el subestado de marcado rápido (vuelve a selección normal).
+    pub fn clear_marking(&mut self) {
+        self.mark_rect = None;
+        self.mark_rect_local = None;
+        self.mark_strokes.clear();
+        self.mark_current = None;
+        self.mark_confirm_requested = false;
     }
 
     /// Rectángulo lógico actual (arrastre o teclado), normalizado.
@@ -130,4 +162,32 @@ pub fn physical_polygon_from_local(
 /// Tamaño mínimo aceptado: 2×2 px; un clic accidental no genera captura.
 pub fn is_usable_rect(rect: &PhysicalRect) -> bool {
     rect.width >= 2 && rect.height >= 2
+}
+
+/// RGB (0-255) a HSL: (grados 0-360, saturación %, luminancia %).
+pub fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (u16, u8, u8) {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let lightness = (max + min) / 2.0;
+    let saturation = if delta == 0.0 {
+        0.0
+    } else {
+        delta / (1.0 - (2.0 * lightness - 1.0).abs())
+    };
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        (((g - b) / delta) % 6.0 + 6.0) % 6.0 * 60.0
+    } else if max == g {
+        ((b - r) / delta + 2.0) * 60.0
+    } else {
+        ((r - g) / delta + 4.0) * 60.0
+    };
+    (
+        hue.round() as u16 % 360,
+        (saturation * 100.0).round() as u8,
+        (lightness * 100.0).round() as u8,
+    )
 }

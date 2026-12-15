@@ -1,6 +1,8 @@
 //! El guardado automático nunca sobrescribe (spec §4.8).
 
-use rustysnip::storage::{DateTimeParts, save_png, unique_png_path};
+use rustysnip::storage::{
+    DateTimeParts, RecentEntry, RecentHistoryFile, save_png, unique_png_path,
+};
 
 fn parts() -> DateTimeParts {
     DateTimeParts {
@@ -47,4 +49,41 @@ fn save_png_never_overwrites() {
     assert_ne!(first, second);
     assert!(first.exists() && second.exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn history_caps_at_50_and_keeps_newest() {
+    let mut history = RecentHistoryFile::default();
+    for i in 0..55 {
+        history.push(RecentEntry {
+            timestamp: format!("entry-{i}"),
+            path: format!("C:\\tmp\\snap-{i}.png"),
+            width: 800,
+            height: 600,
+        });
+    }
+    assert_eq!(history.entries.len(), 50);
+    assert_eq!(
+        history.entries.first().expect("hay entradas").timestamp,
+        "entry-5"
+    );
+    assert_eq!(
+        history.entries.last().expect("hay entradas").timestamp,
+        "entry-54"
+    );
+}
+
+#[test]
+fn history_toml_roundtrip() {
+    let mut history = RecentHistoryFile::default();
+    history.push(RecentEntry {
+        timestamp: "2026-12-15 13:51:07".to_string(),
+        path: "C:\\Users\\x\\Pictures\\Capturas de pantalla\\RustySnip_2026-12-15_13-51-07.png"
+            .to_string(),
+        width: 1920,
+        height: 1080,
+    });
+    let text = toml::to_string_pretty(&history).expect("serializar historial");
+    let back: RecentHistoryFile = toml::from_str(&text).expect("deserializar historial");
+    assert_eq!(back, history);
 }

@@ -49,6 +49,10 @@ pub struct CaptureCfg {
     pub default_mode: String,
     /// "current_monitor" | "virtual_desktop" (solo modo pantalla completa)
     pub fullscreen_scope: String,
+    /// Historial local opcional de capturas recientes (Hito 3): guarda copia
+    /// en `%APPDATA%\RustySnip\history\` aunque el autoguardado esté apagado.
+    #[serde(default)]
+    pub recent_history: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +93,7 @@ impl Default for Config {
                 include_cursor: false,
                 default_mode: "rectangle".to_string(),
                 fullscreen_scope: "current_monitor".to_string(),
+                recent_history: false,
             },
             storage: StorageCfg {
                 image_format: "png".to_string(),
@@ -155,7 +160,7 @@ impl Config {
         self.capture.delay_seconds = self.capture.delay_seconds.min(5);
         if !matches!(
             self.capture.default_mode.as_str(),
-            "rectangle" | "freeform" | "window" | "fullscreen"
+            "rectangle" | "freeform" | "window" | "fullscreen" | "color"
         ) {
             self.capture.default_mode = "rectangle".to_string();
         }

@@ -6,6 +6,9 @@
 //! `ui()` crea los viewports de selección, así el overlay nunca sale en la
 //! imagen y los menús desplegables quedan en la foto.
 
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Pos2, Rect, Stroke, Ui, Vec2};
@@ -13,7 +16,7 @@ use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use image::RgbaImage;
 use tray_icon::{MouseButton, TrayIconEvent, menu::MenuEvent};
 
-use crate::annotations::{Annotation, ShapeKind};
+use crate::annotations::{Annotation, ShapeKind, rasterize};
 use crate::capture::{MonitorCapture, WindowInfo, capture_all_monitors, list_windows, window_at};
 use crate::clipboard;
 use crate::config::Config;
@@ -22,13 +25,16 @@ use crate::geometry::{LogicalPoint, PhysicalPoint, PhysicalRect};
 use crate::hotkeys::{CaptureHotkey, format_hotkey, parse_hotkey};
 use crate::i18n::{Language, Strings, strings};
 use crate::image_ops::{compose_virtual, crop_freeform, crop_virtual, polygon_bounding_box};
+use crate::ocr::{OcrError, OcrResultData};
 use crate::overlay::{
     CaptureMode, ConfirmedSelection, SelectionSession, is_usable_rect, physical_polygon_from_local,
-    physical_rect_from_local, square_end,
+    physical_rect_from_local, rgb_to_hsl, square_end,
 };
 use crate::platform;
-use crate::storage::{DateTimeParts, resolve_image_dir, save_png};
-use crate::tray::{MENU_CAPTURE, MENU_QUIT, MENU_SETTINGS, Tray, build_tray};
+use crate::storage::{DateTimeParts, RecentEntry, RecentHistoryFile, resolve_image_dir, save_png};
+use crate::tray::{
+    MENU_CAPTURE, MENU_OCR, MENU_QUIT, MENU_RECENT, MENU_SETTINGS, Tray, build_tray,
+};
 
 const ACCENT: Color32 = Color32::from_rgb(255, 138, 0);
 const SETTINGS_SIZE: Vec2 = Vec2::new(470.0, 440.0);
@@ -58,12 +64,19 @@ enum EditorAction {
     Save,
     SaveAs,
     Close,
+    OcrToggle,
+    OcrCopyAll,
+    OcrCopyTable,
+    OcrCopySelection,
+    OcrRedact,
 }
 
 /// Resultado que el overlay deja para procesar al terminar el pase de UI.
 enum OverlayOutcome {
     Cancel,
     Confirm(ConfirmedSelection),
+    /// Copiar texto (pipeta de color).
+    CopyText(String),
 }
 
 /// Pantalla congelada + texturas del overlay.
@@ -103,11 +116,20 @@ pub struct RustySnipApp {
     status: String,
     notice: Option<String>,
     hotkey_edit: String,
+    ocr_edit: String,
     folder_edit: String,
     session: Option<Session>,
     editor: Option<EditorState>,
     pending_outcome: Option<OverlayOutcome>,
     texture_counter: u64,
+    /// El atajo/menú de OCR pidió capturar una zona y reconocerla al confirmar.
+    pending_ocr_after_capture: bool,
+    ocr_rx: Option<mpsc::Receiver<Result<OcrResultData, OcrError>>>,
+    ocr_result: Option<OcrResultData>,
+    ocr_panel_open: bool,
+    ocr_selected: HashSet<(usize, usize)>,
+    recent_history: RecentHistoryFile,
+    recent_thumbs: HashMap<PathBuf, egui::TextureHandle>,
 }
 
 impl RustySnipApp {
@@ -120,19 +142,36 @@ impl RustySnipApp {
 
         let mut notice: Option<String> = None;
         let hotkey = match CaptureHotkey::new() {
-            Ok(mut manager) => match parse_hotkey(&config.hotkeys.capture_image) {
-                Ok(parsed) => match manager.register(parsed) {
-                    Ok(()) => Some(manager),
-                    Err(e) => {
-                        notice = Some(format!("{e}"));
-                        Some(manager)
+            Ok(mut manager) => {
+                // Atajo de captura y atajo OCR directo (Hito 3).
+                match parse_hotkey(&config.hotkeys.capture_image) {
+                    Ok(parsed) => {
+                        if let Err(e) = manager.register(parsed) {
+                            notice = Some(format!("{e}"));
+                        }
                     }
-                },
-                Err(e) => {
-                    notice = Some(format!("{e}"));
-                    Some(manager)
+                    Err(e) => notice = Some(format!("{e}")),
                 }
-            },
+                match parse_hotkey(&config.hotkeys.ocr_region) {
+                    Ok(parsed) => {
+                        if let Err(e) = manager.register_ocr(parsed) {
+                            let msg = format!("{e}");
+                            match &mut notice {
+                                Some(existing) => existing.push_str(&format!("\n{msg}")),
+                                None => notice = Some(msg),
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!("{e}");
+                        match &mut notice {
+                            Some(existing) => existing.push_str(&format!("\n{msg}")),
+                            None => notice = Some(msg),
+                        }
+                    }
+                }
+                Some(manager)
+            }
             Err(e) => {
                 notice = Some(format!("{e}"));
                 None
@@ -158,6 +197,7 @@ impl RustySnipApp {
         Self {
             folder_edit: config.storage.image_dir.clone().unwrap_or_default(),
             hotkey_edit: config.hotkeys.capture_image.clone(),
+            ocr_edit: config.hotkeys.ocr_region.clone(),
             config,
             hotkey,
             tray,
@@ -170,6 +210,13 @@ impl RustySnipApp {
             editor: None,
             pending_outcome: None,
             texture_counter: 0,
+            pending_ocr_after_capture: false,
+            ocr_rx: None,
+            ocr_result: None,
+            ocr_panel_open: false,
+            ocr_selected: HashSet::new(),
+            recent_history: RecentHistoryFile::load(),
+            recent_thumbs: HashMap::new(),
         }
     }
 
@@ -274,10 +321,17 @@ impl RustySnipApp {
     // -- Eventos externos (bandeja / atajo global) --------------------------
 
     fn poll_events(&mut self, ctx: &egui::Context) {
-        // Atajo global de captura.
+        // Atajos globales de captura y de OCR directo.
         let active_id = self.hotkey.as_ref().and_then(CaptureHotkey::active_id);
+        let ocr_id = self.hotkey.as_ref().and_then(CaptureHotkey::ocr_id);
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
-            if Some(event.id) == active_id && event.state == HotKeyState::Pressed {
+            if event.state != HotKeyState::Pressed {
+                continue;
+            }
+            if Some(event.id) == active_id {
+                self.begin_capture(ctx);
+            } else if Some(event.id) == ocr_id && self.state == AppState::Idle {
+                self.pending_ocr_after_capture = true;
                 self.begin_capture(ctx);
             }
         }
@@ -286,6 +340,17 @@ impl RustySnipApp {
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             match event.id.0.as_str() {
                 MENU_CAPTURE => self.begin_capture(ctx),
+                MENU_OCR => {
+                    if self.state == AppState::Idle {
+                        self.pending_ocr_after_capture = true;
+                        self.begin_capture(ctx);
+                    }
+                }
+                MENU_RECENT => {
+                    if self.state == AppState::Idle {
+                        self.open_settings(ctx);
+                    }
+                }
                 MENU_SETTINGS => {
                     if self.state == AppState::Idle {
                         self.open_settings(ctx);
@@ -308,6 +373,48 @@ impl RustySnipApp {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Lanza el reconocimiento en un hilo trabajador (el resultado llega
+    /// por `ocr_rx` y lo recoge `poll_ocr` en `logic()`).
+    fn start_ocr_job(&mut self, image: RgbaImage) {
+        let (tx, rx) = mpsc::channel();
+        self.ocr_rx = Some(rx);
+        let spawned = std::thread::Builder::new()
+            .name("rustysnip-ocr".to_string())
+            .spawn(move || {
+                let _ = tx.send(crate::ocr::recognize(&image));
+            });
+        if let Err(error) = spawned {
+            self.ocr_rx = None;
+            self.notice = Some(format!("No se pudo iniciar el OCR: {error}"));
+        }
+    }
+
+    fn poll_ocr(&mut self) {
+        let Some(rx) = &self.ocr_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(data)) => {
+                self.ocr_result = Some(data);
+                self.ocr_selected.clear();
+                self.ocr_rx = None;
+            }
+            Ok(Err(error)) => {
+                self.ocr_rx = None;
+                let message = match error {
+                    OcrError::NoLanguagePack => self.texts().ocr_no_language.to_string(),
+                    OcrError::Backend(detail) => format!("OCR: {detail}"),
+                };
+                self.notice = Some(message.clone());
+                if let Some(editor) = &mut self.editor {
+                    editor.status = message;
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => self.ocr_rx = None,
+            Err(mpsc::TryRecvError::Empty) => {}
         }
     }
 
@@ -340,6 +447,22 @@ impl RustySnipApp {
                 // está tras confirmar, más abajo.
                 self.status = self.texts().cancelled.to_string();
             }
+            OverlayOutcome::CopyText(text) => {
+                let english = Language::from_code(&self.config.ui.language) == Language::En;
+                match clipboard::copy_text(&text) {
+                    Ok(()) => {
+                        self.status = if english {
+                            format!("Copied: {text}")
+                        } else {
+                            format!("Copiado: {text}")
+                        };
+                    }
+                    Err(e) => {
+                        self.notice = Some(format!("{e}"));
+                        self.open_settings(ctx);
+                    }
+                }
+            }
             OverlayOutcome::Confirm(selection) => {
                 let image = match &selection {
                     ConfirmedSelection::Rect(rect) => Some(crop_virtual(
@@ -352,6 +475,26 @@ impl RustySnipApp {
                         session.frozen.virtual_origin,
                         points,
                     ),
+                    ConfirmedSelection::Marked { rect, strokes } => {
+                        // Marcado rápido: se queman los trazos sobre el recorte.
+                        let cropped = crop_virtual(
+                            &session.frozen.virtual_image,
+                            session.frozen.virtual_origin,
+                            *rect,
+                        );
+                        let annotations: Vec<Annotation> = strokes
+                            .iter()
+                            .map(|stroke| Annotation::Stroke {
+                                points: stroke
+                                    .iter()
+                                    .map(|p| PhysicalPoint::new(p.x - rect.x, p.y - rect.y))
+                                    .collect(),
+                                color: [255, 120, 0, 255],
+                                width: 5.0,
+                            })
+                            .collect();
+                        Some(rasterize(&cropped, &annotations))
+                    }
                 };
                 match image {
                     Some(image) => self.finish_capture(ctx, image),
@@ -367,9 +510,10 @@ impl RustySnipApp {
     fn finish_capture(&mut self, ctx: &egui::Context, image: RgbaImage) {
         let english = Language::from_code(&self.config.ui.language) == Language::En;
         let dynamic = image::DynamicImage::ImageRgba8(image);
-        // Si hay editor, la captura original se conserva para anotarla;
-        // copiar/guardar de abajo trabajan sobre la misma foto.
-        let editor_image: Option<RgbaImage> = if self.config.capture.open_editor {
+        // Si hay editor (o vino de OCR directo), la captura original se
+        // conserva para anotarla/reconocerla; copiar/guardar usan la misma foto.
+        let want_editor = self.config.capture.open_editor || self.pending_ocr_after_capture;
+        let editor_image: Option<RgbaImage> = if want_editor {
             dynamic.as_rgba8().cloned()
         } else {
             None
@@ -414,6 +558,29 @@ impl RustySnipApp {
             }
         }
 
+        // Historial opcional de recientes (Hito 3).
+        if self.config.capture.recent_history {
+            let entry_path = saved_path.clone().or_else(|| {
+                let dir = RecentHistoryFile::history_dir();
+                save_png(&dynamic, &dir, local_now()).ok()
+            });
+            if let Some(path) = entry_path {
+                let now = local_now();
+                self.recent_history.push(RecentEntry {
+                    timestamp: format!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                        now.year, now.month, now.day, now.hour, now.minute, now.second
+                    ),
+                    path: path.to_string_lossy().into_owned(),
+                    width: dynamic.width(),
+                    height: dynamic.height(),
+                });
+                if let Err(e) = self.recent_history.save() {
+                    tracing::warn!("no se pudo guardar el historial: {e}");
+                }
+            }
+        }
+
         self.status = if notes.is_empty() {
             self.texts().ready.to_string()
         } else {
@@ -432,15 +599,26 @@ impl RustySnipApp {
         if let Some(editor_image) = editor_image {
             // Abrir el editor (Hito 2) con la foto ya copiada/guardada.
             // "Guardar" desde el editor sobrescribirá el archivo automático.
+            let ocr_image = editor_image.clone();
             let mut editor = EditorState::new(editor_image);
             editor.last_saved_path = saved_path;
             editor.status = self.status.clone();
             self.editor = Some(editor);
             self.state = AppState::Editing;
             self.settings_open = false;
+            self.ocr_result = None;
+            self.ocr_selected.clear();
+            self.ocr_rx = None;
+            self.ocr_panel_open = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1180.0, 800.0)));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if self.pending_ocr_after_capture {
+                // OCR directo de una zona: reconocer al abrir el editor.
+                self.pending_ocr_after_capture = false;
+                self.ocr_panel_open = true;
+                self.start_ocr_job(ocr_image);
+            }
         } else if !errors.is_empty() {
             self.open_settings(ctx);
         }
@@ -457,6 +635,7 @@ impl eframe::App for RustySnipApp {
     /// Aquí se polleaan bandeja/atajo y avanzan los temporizadores.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        self.poll_ocr();
         self.update_timers(ctx);
         if self.quit_requested {
             self.quit_requested = false;
@@ -591,6 +770,22 @@ impl RustySnipApp {
                 }) {
                     ui.label(format!("✓ {active}"));
                 }
+
+                // Atajo OCR directo (Hito 3)
+                ui.label(texts.ocr_hotkey_label);
+                ui.horizontal(|ui| {
+                    let width = ui.available_width() - 130.0;
+                    ui.add(egui::TextEdit::singleline(&mut self.ocr_edit).desired_width(width));
+                    if ui.button(texts.apply_hotkey).clicked() {
+                        self.apply_ocr_hotkey();
+                    }
+                });
+                if let Some(active) = self.hotkey.as_ref().and_then(|h| {
+                    let label = h.ocr_label().to_string();
+                    if label.is_empty() { None } else { Some(label) }
+                }) {
+                    ui.label(format!("✓ {active}"));
+                }
                 ui.separator();
 
                 // Captura
@@ -607,6 +802,7 @@ impl RustySnipApp {
                     &mut self.config.capture.open_editor,
                     texts.open_editor_label,
                 );
+                ui.checkbox(&mut self.config.capture.recent_history, texts.history_label);
                 egui::ComboBox::from_label(texts.default_mode_label)
                     .selected_text(match self.config.capture.default_mode.as_str() {
                         "freeform" => texts.mode_freeform,
@@ -670,6 +866,58 @@ impl RustySnipApp {
                     }
                 });
                 ui.separator();
+
+                // Historial de recientes (Hito 3, opcional)
+                if self.config.capture.recent_history {
+                    ui.label(egui::RichText::new(texts.history_title).strong());
+                    let entries: Vec<RecentEntry> = self
+                        .recent_history
+                        .entries
+                        .iter()
+                        .rev()
+                        .take(10)
+                        .cloned()
+                        .collect();
+                    if entries.is_empty() {
+                        ui.label(egui::RichText::new(texts.history_empty).weak());
+                    }
+                    for entry in entries {
+                        let path = PathBuf::from(&entry.path);
+                        ui.horizontal(|ui| {
+                            if path.exists()
+                                && let Some(texture) = self.recent_thumbnail(ui.ctx(), &path)
+                            {
+                                let (thumb_rect, thumb_response) = ui.allocate_exact_size(
+                                    Vec2::new(72.0, 45.0),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().image(
+                                    texture.id(),
+                                    thumb_rect,
+                                    Rect::from_min_size(Pos2::ZERO, Vec2::new(1.0, 1.0)),
+                                    Color32::WHITE,
+                                );
+                                if thumb_response.clicked() {
+                                    let ctx = ui.ctx().clone();
+                                    self.open_history_entry(&ctx, &path);
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(&entry.timestamp);
+                                ui.label(
+                                    path.file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default(),
+                                );
+                                if ui.button(texts.history_open).clicked() {
+                                    let ctx = ui.ctx().clone();
+                                    self.open_history_entry(&ctx, &path);
+                                }
+                            });
+                        });
+                    }
+                    ui.separator();
+                }
 
                 if ui.button(texts.save_settings).clicked() {
                     let trimmed = self.folder_edit.trim();
@@ -738,6 +986,84 @@ impl RustySnipApp {
         }
     }
 
+    fn apply_ocr_hotkey(&mut self) {
+        let parsed = match parse_hotkey(&self.ocr_edit) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.notice = Some(format!("{e}"));
+                return;
+            }
+        };
+        let Some(manager) = self.hotkey.as_mut() else {
+            self.notice = Some("El registro de atajos no está disponible.".to_string());
+            return;
+        };
+        match manager.register_ocr(parsed) {
+            Ok(()) => {
+                self.config.hotkeys.ocr_region = format_hotkey(&parsed);
+                self.ocr_edit.clone_from(&self.config.hotkeys.ocr_region);
+                self.notice = None;
+                self.status = self.texts().saved_settings.to_string();
+                if let Err(e) = self.config.save() {
+                    self.notice = Some(format!("{e}"));
+                }
+            }
+            Err(e) => {
+                self.notice = Some(format!("{e}"));
+                let label = manager.ocr_label().to_string();
+                if !label.is_empty() {
+                    self.ocr_edit = label;
+                }
+            }
+        }
+    }
+
+    /// Miniatura cacheada de una captura reciente (para la lista de Ajustes).
+    fn recent_thumbnail(
+        &mut self,
+        ctx: &egui::Context,
+        path: &std::path::Path,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(texture) = self.recent_thumbs.get(path) {
+            return Some(texture.clone());
+        }
+        let image = image::open(path).ok()?.thumbnail(144, 90).to_rgba8();
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        );
+        let name = format!("rustysnip-history-{}", self.texture_counter);
+        self.texture_counter = self.texture_counter.saturating_add(1);
+        let texture = ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR);
+        self.recent_thumbs
+            .insert(path.to_path_buf(), texture.clone());
+        Some(texture)
+    }
+
+    /// Abre una captura del historial en el editor.
+    fn open_history_entry(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        match image::open(path) {
+            Ok(dynamic) => {
+                let mut editor = EditorState::new(dynamic.to_rgba8());
+                editor.last_saved_path = Some(path.to_path_buf());
+                editor.status = path.display().to_string();
+                self.editor = Some(editor);
+                self.state = AppState::Editing;
+                self.settings_open = false;
+                self.ocr_result = None;
+                self.ocr_selected.clear();
+                self.ocr_rx = None;
+                self.ocr_panel_open = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1180.0, 800.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Err(e) => {
+                self.notice = Some(format!("No se pudo abrir la captura del historial: {e}"));
+            }
+        }
+    }
+
     // -- Overlay -------------------------------------------------------------
 
     fn spawn_overlays(&mut self, ctx: &egui::Context) {
@@ -801,29 +1127,24 @@ impl RustySnipApp {
             Color32::WHITE,
         );
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.pending_outcome = Some(OverlayOutcome::Cancel);
-            return;
-        }
-
         let response = ui.allocate_rect(avail, egui::Sense::click_and_drag());
-        if response.secondary_clicked() {
-            self.pending_outcome = Some(OverlayOutcome::Cancel);
-            return;
-        }
         let pointer = ctx.input(|i| i.pointer.interact_pos());
 
-        // Fotograma de las teclas de modo (R/F/L/V/P y Mayús).
-        let (shift, enter, key_rect, key_free, key_window, key_full) = ctx.input(|i| {
-            (
-                i.modifiers.shift,
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::R),
-                i.key_pressed(Key::L),
-                i.key_pressed(Key::V),
-                i.key_pressed(Key::P),
-            )
-        });
+        // Fotograma de teclas: modos (R/L/V/P/C), marcado (M), Mayús, Enter, Esc.
+        let (shift, enter, escape, key_rect, key_free, key_window, key_full, key_color, key_mark) =
+            ctx.input(|i| {
+                (
+                    i.modifiers.shift,
+                    i.key_pressed(Key::Enter),
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::R),
+                    i.key_pressed(Key::L),
+                    i.key_pressed(Key::V),
+                    i.key_pressed(Key::P),
+                    i.key_pressed(Key::C),
+                    i.key_pressed(Key::M),
+                )
+            });
 
         let fullscreen_scope = self.config.capture.fullscreen_scope.clone();
         let mut confirm: Option<ConfirmedSelection> = None;
@@ -832,6 +1153,39 @@ impl RustySnipApp {
             let Some(Session { frozen, selection }) = &mut self.session else {
                 return;
             };
+
+            // Marcado rápido (M) y pipeta (C).
+            if key_mark {
+                selection.marking_enabled = !selection.marking_enabled;
+                if !selection.marking_enabled {
+                    selection.clear_marking();
+                }
+            }
+            if key_color {
+                selection.set_mode(CaptureMode::ColorPicker);
+            }
+
+            // Esc / clic derecho: primero salen del marcado, luego cancelan.
+            if escape {
+                if selection.mark_current.is_some() {
+                    selection.mark_current = None;
+                } else if selection.mark_rect.is_some() {
+                    selection.clear_marking();
+                } else {
+                    self.pending_outcome = Some(OverlayOutcome::Cancel);
+                }
+                return;
+            }
+            if response.secondary_clicked() {
+                if selection.mark_current.is_some() {
+                    selection.mark_current = None;
+                } else if selection.mark_rect.is_some() {
+                    selection.clear_marking();
+                } else {
+                    self.pending_outcome = Some(OverlayOutcome::Cancel);
+                }
+                return;
+            }
 
             if key_rect {
                 selection.set_mode(CaptureMode::Rectangle);
@@ -845,35 +1199,87 @@ impl RustySnipApp {
 
             match selection.mode {
                 CaptureMode::Rectangle => {
-                    if response.drag_started()
-                        && let Some(p) = pointer
-                    {
-                        selection.drag_start = Some(to_logical(p));
-                        selection.drag_current = Some(to_logical(p));
-                        selection.keyboard_start = None;
-                        selection.keyboard_end = None;
-                    }
-                    if response.dragged()
-                        && let (Some(p), Some(start)) = (pointer, selection.drag_start)
-                    {
-                        selection.drag_current = Some(if shift {
-                            square_end(start, to_logical(p))
-                        } else {
-                            to_logical(p)
-                        });
-                    }
-                    if response.drag_stopped() {
-                        if let Some(rect) = selection.current_logical_rect() {
-                            let physical = physical_rect_from_local(&info, rect);
-                            if is_usable_rect(&physical) {
-                                confirm = Some(ConfirmedSelection::Rect(physical));
+                    if selection.mark_rect.is_some() {
+                        // Marcado rápido: dibujar sobre el rectángulo ya elegido.
+                        if response.drag_started()
+                            && let Some(p) = pointer
+                        {
+                            selection.mark_current = Some(vec![to_logical(p)]);
+                        }
+                        if response.dragged()
+                            && let Some(p) = pointer
+                            && let Some(current) = &mut selection.mark_current
+                            && current
+                                .last()
+                                .is_none_or(|last| (to_pos2(*last) - p).length() >= 2.0)
+                        {
+                            current.push(to_logical(p));
+                        }
+                        if response.drag_stopped()
+                            && let Some(current) = selection.mark_current.take()
+                            && !current.is_empty()
+                        {
+                            selection.mark_strokes.push(current);
+                        }
+                        if enter || selection.mark_confirm_requested {
+                            selection.mark_confirm_requested = false;
+                            if let Some(rect) = selection.mark_rect {
+                                let strokes = selection
+                                    .mark_strokes
+                                    .iter()
+                                    .map(|s| physical_polygon_from_local(&info, s))
+                                    .collect();
+                                confirm = Some(ConfirmedSelection::Marked { rect, strokes });
                             }
                         }
-                        selection.clear_selection();
+                        Self::draw_marking(ui, &info, selection, avail);
                     } else {
-                        Self::keyboard_rectangle(&ctx, selection, &info, avail, &mut confirm);
+                        if response.drag_started()
+                            && let Some(p) = pointer
+                        {
+                            selection.drag_start = Some(to_logical(p));
+                            selection.drag_current = Some(to_logical(p));
+                            selection.keyboard_start = None;
+                            selection.keyboard_end = None;
+                        }
+                        if response.dragged()
+                            && let (Some(p), Some(start)) = (pointer, selection.drag_start)
+                        {
+                            selection.drag_current = Some(if shift {
+                                square_end(start, to_logical(p))
+                            } else {
+                                to_logical(p)
+                            });
+                        }
+                        if response.drag_stopped() {
+                            match selection.current_logical_rect() {
+                                Some(rect) => {
+                                    let physical = physical_rect_from_local(&info, rect);
+                                    if is_usable_rect(&physical) && selection.marking_enabled {
+                                        // Con marcado rápido no se confirma aún:
+                                        // se entra en el subestado de dibujo.
+                                        selection.mark_rect = Some(physical);
+                                        selection.mark_rect_local = Some(rect);
+                                        selection.mark_strokes.clear();
+                                        selection.mark_current = None;
+                                        selection.drag_start = None;
+                                        selection.drag_current = None;
+                                        selection.keyboard_start = None;
+                                        selection.keyboard_end = None;
+                                    } else {
+                                        if is_usable_rect(&physical) {
+                                            confirm = Some(ConfirmedSelection::Rect(physical));
+                                        }
+                                        selection.clear_selection();
+                                    }
+                                }
+                                None => selection.clear_selection(),
+                            }
+                        } else {
+                            Self::keyboard_rectangle(&ctx, selection, &info, avail, &mut confirm);
+                        }
+                        Self::draw_rect_selection(ui, &info, selection, avail);
                     }
-                    Self::draw_rect_selection(ui, &info, selection, avail);
                 }
                 CaptureMode::Freeform => {
                     if response.drag_started() {
@@ -915,6 +1321,56 @@ impl RustySnipApp {
                         confirm = Some(ConfirmedSelection::Rect(window.rect));
                     }
                     Self::draw_window_selection(ui, &info, selection, avail, hover.as_ref());
+                }
+                CaptureMode::ColorPicker => {
+                    // Pipeta: muestra el color bajo el cursor y copia el HEX al clicar.
+                    if let Some(p) = pointer {
+                        let physical = info.physical_point_from_local(to_logical(p));
+                        let local_x = physical.x - info.bounds.x;
+                        let local_y = physical.y - info.bounds.y;
+                        let monitor_img = &frozen.monitors[index].image;
+                        if local_x >= 0
+                            && local_y >= 0
+                            && (local_x as u32) < monitor_img.width()
+                            && (local_y as u32) < monitor_img.height()
+                        {
+                            let px = monitor_img.get_pixel(local_x as u32, local_y as u32).0;
+                            let hex = format!("#{:02X}{:02X}{:02X}", px[0], px[1], px[2]);
+                            let (h, s, l) = rgb_to_hsl(px[0], px[1], px[2]);
+                            let label = format!(
+                                "{hex}\nRGB({}, {}, {})\nHSL({}, {}%, {}%)",
+                                px[0], px[1], px[2], h, s, l
+                            );
+                            let painter = ui.painter();
+                            let sx = (p.x + 14.0).min((avail.right() - 150.0).max(avail.left()));
+                            let sy = (p.y + 14.0).min((avail.bottom() - 76.0).max(avail.top()));
+                            let swatch =
+                                Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(46.0, 28.0));
+                            painter.rect_filled(swatch, CornerRadius::same(4), col32(px));
+                            painter.rect_stroke(
+                                swatch,
+                                CornerRadius::same(4),
+                                Stroke::new(1.0, Color32::WHITE),
+                                egui::StrokeKind::Middle,
+                            );
+                            let font = FontId::proportional(12.0);
+                            let galley =
+                                painter.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE);
+                            let text_pos = Pos2::new(sx, sy + 32.0);
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    text_pos - Vec2::new(4.0, 2.0),
+                                    galley.size() + Vec2::new(8.0, 4.0),
+                                ),
+                                CornerRadius::same(3),
+                                Color32::from_black_alpha(190),
+                            );
+                            painter.text(text_pos, Align2::LEFT_TOP, label, font, Color32::WHITE);
+                            if response.clicked() {
+                                self.pending_outcome = Some(OverlayOutcome::CopyText(hex));
+                            }
+                        }
+                    }
                 }
                 CaptureMode::Fullscreen => {
                     if response.clicked() || enter {
@@ -1013,6 +1469,49 @@ impl RustySnipApp {
             selection.keyboard_start = None;
             selection.keyboard_end = None;
         }
+    }
+
+    /// Dibuja el rectángulo en marcado rápido y sus trazos en curso.
+    fn draw_marking(
+        ui: &Ui,
+        info: &crate::geometry::MonitorInfo,
+        selection: &SelectionSession,
+        avail: Rect,
+    ) {
+        let painter = ui.painter();
+        if let Some(local) = selection.mark_rect_local {
+            let egui_rect = Rect::from_min_size(
+                Pos2::new(local.x, local.y),
+                Vec2::new(local.width, local.height),
+            );
+            dim_outside(painter, avail, egui_rect);
+            painter.rect_stroke(
+                egui_rect,
+                CornerRadius::ZERO,
+                Stroke::new(2.0, ACCENT),
+                egui::StrokeKind::Middle,
+            );
+            if let Some(physical) = selection.mark_rect {
+                draw_size_label(
+                    painter,
+                    egui_rect,
+                    &format!("{} × {}", physical.width, physical.height),
+                );
+            }
+        }
+        let stroke = Stroke::new(3.0, ACCENT);
+        let draw_points = |points: &[LogicalPoint]| {
+            for pair in points.windows(2) {
+                painter.line_segment([to_pos2(pair[0]), to_pos2(pair[1])], stroke);
+            }
+        };
+        for stroke_points in &selection.mark_strokes {
+            draw_points(stroke_points);
+        }
+        if let Some(current) = &selection.mark_current {
+            draw_points(current);
+        }
+        let _ = info;
     }
 
     fn draw_rect_selection(
@@ -1120,8 +1619,34 @@ impl RustySnipApp {
     fn close_editor(&mut self, ctx: &egui::Context) {
         self.editor = None;
         self.state = AppState::Idle;
+        self.ocr_result = None;
+        self.ocr_selected.clear();
+        self.ocr_rx = None;
+        self.ocr_panel_open = false;
+        self.pending_ocr_after_capture = false;
         self.hide_root(ctx);
         self.status = self.texts().ready.to_string();
+    }
+
+    fn set_editor_status(&mut self, message: String) {
+        if let Some(editor) = &mut self.editor {
+            editor.status = message;
+        }
+    }
+
+    fn copy_ocr_text(&mut self, text: String) {
+        let english = Language::from_code(&self.config.ui.language) == Language::En;
+        let message = match clipboard::copy_text(&text) {
+            Ok(()) => {
+                if english {
+                    "Text copied".to_string()
+                } else {
+                    "Texto copiado".to_string()
+                }
+            }
+            Err(e) => format!("{e}"),
+        };
+        self.set_editor_status(message);
     }
 
     fn handle_editor_action(&mut self, ctx: &egui::Context, action: EditorAction) {
@@ -1150,6 +1675,58 @@ impl RustySnipApp {
             }
             EditorAction::Save => self.save_editor(false),
             EditorAction::SaveAs => self.save_editor(true),
+            EditorAction::OcrToggle => {
+                self.ocr_panel_open = !self.ocr_panel_open;
+                if self.ocr_panel_open && self.ocr_rx.is_none() && self.ocr_result.is_none() {
+                    let image = self.editor.as_mut().map(|ed| ed.flattened().clone());
+                    if let Some(image) = image {
+                        self.start_ocr_job(image);
+                    }
+                }
+            }
+            EditorAction::OcrCopyAll => {
+                if let Some(data) = &self.ocr_result {
+                    let text = data.full_text();
+                    self.copy_ocr_text(text);
+                }
+            }
+            EditorAction::OcrCopyTable => {
+                if let Some(data) = &self.ocr_result {
+                    let text = data.table_text();
+                    self.copy_ocr_text(text);
+                }
+            }
+            EditorAction::OcrCopySelection => {
+                let text = self
+                    .ocr_result
+                    .as_ref()
+                    .map(|data| data.selected_text(&self.ocr_selected));
+                if let Some(text) = text {
+                    self.copy_ocr_text(text);
+                }
+            }
+            EditorAction::OcrRedact => {
+                let english = Language::from_code(&self.config.ui.language) == Language::En;
+                let annotations = self
+                    .ocr_result
+                    .as_ref()
+                    .map(|data| crate::ocr::redaction_annotations(&data.lines))
+                    .unwrap_or_default();
+                let count = annotations.len();
+                if let Some(editor) = &mut self.editor {
+                    for annotation in annotations {
+                        editor.add_annotation(annotation);
+                    }
+                    editor.status = format!(
+                        "{}: {count}",
+                        if english {
+                            "Redacted items"
+                        } else {
+                            "Datos tachados"
+                        }
+                    );
+                }
+            }
         }
     }
 
@@ -1296,6 +1873,9 @@ impl RustySnipApp {
                 if ui.button(texts.clear_annotations).clicked() {
                     editor.clear_annotations();
                 }
+                if ui.button(texts.ocr_button).clicked() {
+                    action = EditorAction::OcrToggle;
+                }
                 ui.separator();
                 ui.label(texts.color_label);
                 egui::color_picker::color_edit_button_srgba(
@@ -1381,6 +1961,48 @@ impl RustySnipApp {
                 ui.label(egui::RichText::new(status).weak());
             }
 
+            // Panel de acciones de texto (OCR, Hito 3).
+            if self.ocr_panel_open {
+                let running = self.ocr_rx.is_some();
+                let has_result = self.ocr_result.is_some();
+                let has_selection = !self.ocr_selected.is_empty();
+                ui.horizontal_wrapped(|ui| {
+                    if running {
+                        ui.label(texts.ocr_running);
+                    } else if has_result {
+                        if ui.button(texts.ocr_copy_all).clicked() {
+                            action = EditorAction::OcrCopyAll;
+                        }
+                        if ui
+                            .add_enabled(has_selection, egui::Button::new(texts.ocr_copy_selection))
+                            .clicked()
+                        {
+                            action = EditorAction::OcrCopySelection;
+                        }
+                        if ui.button(texts.ocr_copy_table).clicked() {
+                            action = EditorAction::OcrCopyTable;
+                        }
+                        if ui.button(texts.ocr_redact).clicked() {
+                            action = EditorAction::OcrRedact;
+                        }
+                    } else if ui.button(texts.ocr_button).clicked() {
+                        action = EditorAction::OcrToggle;
+                    }
+                    if ui.button(texts.ocr_close).clicked() {
+                        action = EditorAction::OcrToggle;
+                    }
+                });
+                if let Some(data) = &self.ocr_result {
+                    let full = data.full_text();
+                    egui::ScrollArea::vertical()
+                        .max_height(84.0)
+                        .show(ui, |ui| {
+                            ui.label(&full);
+                        });
+                    ui.label(egui::RichText::new(texts.ocr_hint).weak());
+                }
+            }
+
             // Lienzo.
             let avail = ui.available_rect_before_wrap();
             let img_w = editor.original.width().max(1) as f32;
@@ -1434,6 +2056,58 @@ impl RustySnipApp {
                 egui::StrokeKind::Middle,
             );
 
+            // Rectángulos OCR sobre la imagen cuando el panel está abierto.
+            if self.ocr_panel_open
+                && let Some(data) = &self.ocr_result
+            {
+                let painter = ui.painter();
+                for (li, line) in data.lines.iter().enumerate() {
+                    let line_rect = Rect::from_min_size(
+                        to_display(
+                            PhysicalPoint::new(line.rect.x, line.rect.y),
+                            display_rect,
+                            scale,
+                        ),
+                        Vec2::new(
+                            line.rect.width as f32 * scale,
+                            line.rect.height as f32 * scale,
+                        ),
+                    );
+                    painter.rect_stroke(
+                        line_rect,
+                        CornerRadius::ZERO,
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110)),
+                        egui::StrokeKind::Middle,
+                    );
+                    for (wi, word) in line.words.iter().enumerate() {
+                        let word_rect = Rect::from_min_size(
+                            to_display(
+                                PhysicalPoint::new(word.rect.x, word.rect.y),
+                                display_rect,
+                                scale,
+                            ),
+                            Vec2::new(
+                                word.rect.width as f32 * scale,
+                                word.rect.height as f32 * scale,
+                            ),
+                        );
+                        if self.ocr_selected.contains(&(li, wi)) {
+                            painter.rect_filled(
+                                word_rect,
+                                CornerRadius::ZERO,
+                                Color32::from_rgba_unmultiplied(255, 138, 0, 90),
+                            );
+                            painter.rect_stroke(
+                                word_rect,
+                                CornerRadius::ZERO,
+                                Stroke::new(1.5, ACCENT),
+                                egui::StrokeKind::Middle,
+                            );
+                        }
+                    }
+                }
+            }
+
             let response = ui.allocate_rect(avail, egui::Sense::click_and_drag());
             let image_pt = pointer_pos.map(|p| {
                 canvas_to_image(
@@ -1451,134 +2125,159 @@ impl RustySnipApp {
                     editor.pan += response.drag_delta();
                 }
             } else if let Some(pt) = image_pt {
-                match editor.settings.tool {
-                    Tool::Pen | Tool::Highlighter => {
-                        if response.drag_started() {
-                            editor.active = Some(ActiveDraw::Stroke(vec![pt]));
-                        }
-                        if response.dragged()
-                            && let Some(ActiveDraw::Stroke(points)) = &mut editor.active
-                            && points.last().is_none_or(|last| {
-                                let dx = (last.x - pt.x) as f32;
-                                let dy = (last.y - pt.y) as f32;
-                                dx * dx + dy * dy >= 1.0
-                            })
-                        {
-                            points.push(pt);
-                        }
-                        if response.drag_stopped()
-                            && let Some(ActiveDraw::Stroke(points)) = editor.active.take()
-                        {
-                            let color = editor.settings.effective_color();
-                            let width = editor.settings.width;
-                            let ann = if editor.settings.tool == Tool::Pen {
-                                Annotation::Stroke {
-                                    points,
-                                    color,
-                                    width,
+                // Con el panel OCR abierto, clicar selecciona palabras.
+                let ocr_click =
+                    self.ocr_panel_open && self.ocr_result.is_some() && response.clicked();
+                if ocr_click {
+                    let mut found: Option<(usize, usize)> = None;
+                    if let Some(data) = &self.ocr_result {
+                        for (li, line) in data.lines.iter().enumerate() {
+                            for (wi, word) in line.words.iter().enumerate() {
+                                if word.rect.contains(pt) {
+                                    found = Some((li, wi));
+                                    break;
                                 }
-                            } else {
-                                Annotation::Highlight {
-                                    points,
-                                    color,
-                                    width,
-                                }
-                            };
-                            editor.add_annotation(ann);
+                            }
+                            if found.is_some() {
+                                break;
+                            }
                         }
                     }
-                    Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse => {
-                        if response.drag_started() {
-                            editor.active = Some(ActiveDraw::Shape { from: pt, to: pt });
-                        }
-                        if response.dragged()
-                            && let Some(ActiveDraw::Shape { to, .. }) = &mut editor.active
-                        {
-                            *to = pt;
-                        }
-                        if response.drag_stopped()
-                            && let Some(ActiveDraw::Shape { from, to }) = editor.active.take()
-                            && (from.x != to.x || from.y != to.y)
-                        {
-                            let kind = match editor.settings.tool {
-                                Tool::Line => ShapeKind::Line,
-                                Tool::Arrow => ShapeKind::Arrow,
-                                Tool::Ellipse => ShapeKind::Ellipse,
-                                _ => ShapeKind::Rect,
-                            };
-                            editor.add_annotation(Annotation::Shape {
-                                kind,
-                                from,
-                                to,
-                                color: editor.settings.effective_color(),
-                                width: editor.settings.width,
-                            });
-                        }
+                    if let Some(key) = found
+                        && !self.ocr_selected.remove(&key)
+                    {
+                        self.ocr_selected.insert(key);
                     }
-                    Tool::Pixelate | Tool::Redaction | Tool::Crop => {
-                        if response.drag_started() {
-                            editor.active = Some(ActiveDraw::Rect { from: pt, to: pt });
+                } else {
+                    match editor.settings.tool {
+                        Tool::Pen | Tool::Highlighter => {
+                            if response.drag_started() {
+                                editor.active = Some(ActiveDraw::Stroke(vec![pt]));
+                            }
+                            if response.dragged()
+                                && let Some(ActiveDraw::Stroke(points)) = &mut editor.active
+                                && points.last().is_none_or(|last| {
+                                    let dx = (last.x - pt.x) as f32;
+                                    let dy = (last.y - pt.y) as f32;
+                                    dx * dx + dy * dy >= 1.0
+                                })
+                            {
+                                points.push(pt);
+                            }
+                            if response.drag_stopped()
+                                && let Some(ActiveDraw::Stroke(points)) = editor.active.take()
+                            {
+                                let color = editor.settings.effective_color();
+                                let width = editor.settings.width;
+                                let ann = if editor.settings.tool == Tool::Pen {
+                                    Annotation::Stroke {
+                                        points,
+                                        color,
+                                        width,
+                                    }
+                                } else {
+                                    Annotation::Highlight {
+                                        points,
+                                        color,
+                                        width,
+                                    }
+                                };
+                                editor.add_annotation(ann);
+                            }
                         }
-                        if response.dragged()
-                            && let Some(ActiveDraw::Rect { to, .. }) = &mut editor.active
-                        {
-                            *to = pt;
+                        Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse => {
+                            if response.drag_started() {
+                                editor.active = Some(ActiveDraw::Shape { from: pt, to: pt });
+                            }
+                            if response.dragged()
+                                && let Some(ActiveDraw::Shape { to, .. }) = &mut editor.active
+                            {
+                                *to = pt;
+                            }
+                            if response.drag_stopped()
+                                && let Some(ActiveDraw::Shape { from, to }) = editor.active.take()
+                                && (from.x != to.x || from.y != to.y)
+                            {
+                                let kind = match editor.settings.tool {
+                                    Tool::Line => ShapeKind::Line,
+                                    Tool::Arrow => ShapeKind::Arrow,
+                                    Tool::Ellipse => ShapeKind::Ellipse,
+                                    _ => ShapeKind::Rect,
+                                };
+                                editor.add_annotation(Annotation::Shape {
+                                    kind,
+                                    from,
+                                    to,
+                                    color: editor.settings.effective_color(),
+                                    width: editor.settings.width,
+                                });
+                            }
                         }
-                        if response.drag_stopped()
-                            && let Some(ActiveDraw::Rect { from, to }) = editor.active.take()
-                        {
-                            let rect = crate::geometry::rect_from_points(from, to);
-                            match editor.settings.tool {
-                                Tool::Pixelate => {
-                                    editor.add_annotation(Annotation::Pixelate {
-                                        rect,
-                                        block: editor.settings.block,
-                                    });
-                                }
-                                Tool::Redaction => {
-                                    editor.add_annotation(Annotation::Redaction {
-                                        rect,
-                                        color: [0, 0, 0, 255],
-                                    });
-                                }
-                                _ => {
-                                    if rect.width >= 2 && rect.height >= 2 {
-                                        editor.apply_crop(rect);
+                        Tool::Pixelate | Tool::Redaction | Tool::Crop => {
+                            if response.drag_started() {
+                                editor.active = Some(ActiveDraw::Rect { from: pt, to: pt });
+                            }
+                            if response.dragged()
+                                && let Some(ActiveDraw::Rect { to, .. }) = &mut editor.active
+                            {
+                                *to = pt;
+                            }
+                            if response.drag_stopped()
+                                && let Some(ActiveDraw::Rect { from, to }) = editor.active.take()
+                            {
+                                let rect = crate::geometry::rect_from_points(from, to);
+                                match editor.settings.tool {
+                                    Tool::Pixelate => {
+                                        editor.add_annotation(Annotation::Pixelate {
+                                            rect,
+                                            block: editor.settings.block,
+                                        });
+                                    }
+                                    Tool::Redaction => {
+                                        editor.add_annotation(Annotation::Redaction {
+                                            rect,
+                                            color: [0, 0, 0, 255],
+                                        });
+                                    }
+                                    _ => {
+                                        if rect.width >= 2 && rect.height >= 2 {
+                                            editor.apply_crop(rect);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    Tool::Text => {
-                        if response.clicked() && !editor.settings.text.trim().is_empty() {
-                            let ann = Annotation::Text {
-                                pos: pt,
-                                text: editor.settings.text.clone(),
-                                size: editor.settings.text_size,
-                                color: editor.settings.color_rgba(),
-                            };
-                            editor.add_annotation(ann);
-                        }
-                    }
-                    Tool::Emoji => {
-                        if response.clicked() {
-                            let ann = Annotation::Emoji {
-                                pos: pt,
-                                emoji: editor.settings.emoji.clone(),
-                                size: editor.settings.text_size,
-                            };
-                            editor.add_annotation(ann);
-                        }
-                    }
-                    Tool::Eraser => {
-                        if response.clicked() || response.dragged() {
-                            let radius = (editor.settings.width / 2.0).max(4.0);
-                            if let Some(index) = editor.hit_index(pt, radius) {
-                                editor.remove_annotation(index);
+                        Tool::Text => {
+                            if response.clicked() && !editor.settings.text.trim().is_empty() {
+                                let ann = Annotation::Text {
+                                    pos: pt,
+                                    text: editor.settings.text.clone(),
+                                    size: editor.settings.text_size,
+                                    color: editor.settings.color_rgba(),
+                                };
+                                editor.add_annotation(ann);
                             }
                         }
+                        Tool::Emoji => {
+                            if response.clicked() {
+                                let ann = Annotation::Emoji {
+                                    pos: pt,
+                                    emoji: editor.settings.emoji.clone(),
+                                    size: editor.settings.text_size,
+                                };
+                                editor.add_annotation(ann);
+                            }
+                        }
+                        Tool::Eraser => {
+                            if response.clicked() || response.dragged() {
+                                let radius = (editor.settings.width / 2.0).max(4.0);
+                                if let Some(index) = editor.hit_index(pt, radius) {
+                                    editor.remove_annotation(index);
+                                }
+                            }
+                        }
+                        Tool::Pan => {}
                     }
-                    Tool::Pan => {}
                 }
             }
 
@@ -1687,7 +2386,15 @@ impl RustySnipApp {
             .session
             .as_ref()
             .map_or(CaptureMode::Rectangle, |s| s.selection.mode);
-        let total_width = 450.0;
+        let marking_enabled = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.selection.marking_enabled);
+        let marking_active = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.selection.mark_rect.is_some());
+        let total_width = 640.0;
         let pos = Pos2::new(
             (avail.center().x - total_width / 2.0).max(avail.left() + 4.0),
             avail.top() + 10.0,
@@ -1720,6 +2427,31 @@ impl RustySnipApp {
                         .clicked()
                     {
                         chosen = Some(CaptureMode::Fullscreen);
+                    }
+                    if ui
+                        .selectable_label(
+                            mode == CaptureMode::ColorPicker,
+                            texts.color_picker_label,
+                        )
+                        .clicked()
+                    {
+                        chosen = Some(CaptureMode::ColorPicker);
+                    }
+                    if ui
+                        .selectable_label(marking_enabled, texts.quick_mark)
+                        .clicked()
+                        && let Some(session) = &mut self.session
+                    {
+                        session.selection.marking_enabled = !session.selection.marking_enabled;
+                        if !session.selection.marking_enabled {
+                            session.selection.clear_marking();
+                        }
+                    }
+                    if marking_active
+                        && ui.button(texts.mark_confirm).clicked()
+                        && let Some(session) = &mut self.session
+                    {
+                        session.selection.mark_confirm_requested = true;
                     }
                     if ui.button(texts.cancel).clicked() {
                         self.pending_outcome = Some(OverlayOutcome::Cancel);

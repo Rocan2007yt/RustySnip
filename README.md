@@ -11,10 +11,9 @@ copia al portapapeles (y se guarda en disco si quieres).
 
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
-> **Estado: Hito 2 (editor) implementado.** La especificación completa está en
-> [`docs/especificacion.md`](docs/especificacion.md). El OCR (Hito 3) y el
-> vídeo/GIF (Hito 4) están reservados en la arquitectura, pero **todavía no
-> están construidos**.
+> **Estado: Hito 3 (OCR y extras) implementado.** La especificación completa está en
+> [`docs/especificacion.md`](docs/especificacion.md). El vídeo/GIF (Hito 4)
+> está reservado en la arquitectura, pero **todavía no está construido**.
 
 ## Qué hace esta versión
 
@@ -44,12 +43,27 @@ Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu 
   Al copiar o guardar se queman las anotaciones a resolución nativa:
   lo que ves es lo que exportas. Cerrar el editor no borra el archivo
   automático ya creado.
+- **OCR local** (`Windows.Media.Ocr`, sin internet): botón *Acciones de
+  texto* en el editor, atajo `Ctrl+Shift+T` o menú de bandeja *OCR de una
+  zona*. Muestra líneas/palabras sobre la imagen; puedes seleccionar
+  palabras con clic y copiar la selección, copiar todo el texto o copiar
+  como tabla (tabulaciones). *Tachar correos y teléfonos* añade rectángulos
+  opacos sobre los emails/teléfonos detectados (se pueden deshacer).
+- **Pipeta de color** en el overlay (tecla `C` o botón *Color*): al pasar el
+  cursor muestra HEX/RGB/HSL del píxel congelado; al clicar copia el HEX.
+- **Marcado rápido** (tecla `M` o botón *Marcar rápido*, solo rectángulo):
+  tras arrastrar el rectángulo puedes dibujar trazos sobre él y confirmar
+  con `Enter` (o el botón *Confirmar marcado*); `Esc` sale del marcado.
+- **Historial de recientes opcional** (Ajustes): guarda las últimas 50
+  capturas en `%APPDATA%\RustySnip\` y las lista con miniaturas en Ajustes
+  para reabrirlas en el editor.
 
 ### Controles durante la selección
 
 | Acción | Tecla / gesto |
 |---|---|
-| Cambiar de modo | `R` rectángulo · `L` forma libre · `V` ventana · `P` pantalla completa (o la barra flotante) |
+| Cambiar de modo | `R` rectángulo · `L` forma libre · `V` ventana · `P` pantalla completa · `C` pipeta de color (o la barra flotante) |
+| Marcar rápido | `M` activa/desactiva; tras el rectángulo dibuja trazos y `Enter` confirma (`Esc` sale del marcado) |
 | Selección cuadrada | `Mayús` mientras arrastras |
 | Mover/ajustar con teclado | Flechas mueven · `Mayús`+flechas cambian el tamaño · `Enter` confirma |
 | Cancelar | `Esc` o clic derecho |
@@ -67,6 +81,7 @@ Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu 
 | Zoom | `Ctrl`+rueda del ratón (sobre el cursor) o botón *Encajar* |
 | Desplazar vista | Herramienta *Mover vista* o `Espacio`+arrastre |
 | Cerrar editor | Botón *Cerrar editor*, `Esc` o la `X` (vuelve a la bandeja) |
+| OCR | Botón *Acciones de texto*: reconocer, clicar palabras para seleccionar y copiar todo/selección/tabla o tachar correos/teléfonos |
 
 ## Cómo probarlo
 
@@ -92,10 +107,21 @@ Qué deberías ver:
    desmarca *Abrir el editor después de capturar* en Ajustes.)
 5. Repite probando `L` (forma libre), `V` (ventana) y `P` (pantalla completa).
    Con `Esc` no debe pasar nada: ni archivo nuevo ni cambio en el portapapeles.
-6. Doble clic en el icono de la bandeja → Ajustes: cambia el atajo, el retraso
-   (0–5 s), los interruptores de copiar/guardar, el modo por defecto y la carpeta.
+6. **OCR:** captura un párrafo (o una tabla) y pulsa *Acciones de texto* en el
+   editor: verás las palabras recuadradas y el texto reconocido. Clica alguna
+   palabra y pulsa *Copiar selección*, o *Copiar todo*/*Copiar como tabla* y
+   pega con `Ctrl+V` en el Bloc de notas. Prueba también *Tachar correos y
+   teléfonos* sobre un texto con un email. Atajo directo: `Ctrl+Shift+T`.
+7. **Pipeta y marcado rápido:** con el overlay abierto pulsa `C` y pasa el
+   cursor sobre algo de color (verás HEX/RGB/HSL; clic copia el HEX). Pulsa
+   `M`, arrastra un rectángulo y dibuja encima; `Enter` confirma la captura
+   ya marcada.
+8. Doble clic en el icono de la bandeja → Ajustes: cambia los atajos (captura
+   y OCR), el retraso (0–5 s), los interruptores de copiar/guardar/abrir
+   editor/historial, el modo por defecto y la carpeta. Si activas el
+   historial, verás las *Recientes* con miniaturas al final de Ajustes.
    *Guardar ajustes* escribe `%APPDATA%\RustySnip\config.toml`.
-7. Abrir RustySnip por segunda vez muestra un aviso de instancia ya en ejecución.
+9. Abrir RustySnip por segunda vez muestra un aviso de instancia ya en ejecución.
    Para salir, usa *Salir* en el menú de la bandeja.
 
 Comprobaciones de desarrollo:
@@ -113,7 +139,7 @@ cargo build --release
 [hotkeys]
 capture_image = "Ctrl+Shift+S"
 record_video  = "Ctrl+Shift+R"   # Hito 4: reservado, aún no se registra
-ocr_region    = "Ctrl+Shift+T"   # Hito 3: reservado, aún no se registra
+ocr_region    = "Ctrl+Shift+T"   # OCR directo de una zona
 
 [capture]
 delay_seconds = 0
@@ -171,6 +197,13 @@ Ajustes. Los registros (sin capturas ni textos) quedan en
   desplazan con la imagen pero el historial de deshacer se limpia.
 - **Editor — difuminado**: hay pixelado y tachado opaco; el difuminado suave
   (blur) queda para una iteración posterior.
+- **OCR**: depende del paquete de idioma OCR de Windows para tu idioma; si no
+  está instalado, la app avisa y sigue funcionando sin OCR (instálalo en
+  Configuración → Hora e idioma → Idiomas). La detección de tablas es simple
+  (palabras por línea unidas con tabulaciones).
+- **Marcado rápido**: solo está disponible en modo rectángulo.
+- **Historial**: desactivado por defecto; si lo activas guarda copias locales
+  en `%APPDATA%\RustySnip\history\` (máx. 50 referencias en `history.toml`).
 
 ## Arquitectura en una frase
 
