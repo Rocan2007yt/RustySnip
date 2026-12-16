@@ -62,15 +62,18 @@ try {
     if (Test-Path -LiteralPath $setupZip) { Remove-Item -LiteralPath $setupZip -Force }
     Compress-Archive -Path (Join-Path $setupStage '*') -DestinationPath $setupZip
 
-    # Inno Setup opcional (solo si iscc está en PATH).
+    # Inno Setup opcional (solo si iscc está en PATH): instalador real .exe.
     $setupExe = $null
     $iscc = Get-Command iscc -ErrorAction SilentlyContinue
     if ($iscc) {
         & $iscc.Source (Join-Path $root 'installer\RustySnip.iss') "/DAppVersion=$version"
         $candidate = Join-Path $dist 'RustySnip-Setup.exe'
-        if (Test-Path -LiteralPath $candidate) { $setupExe = $candidate }
+        if (Test-Path -LiteralPath $candidate) {
+            $setupExe = Join-Path $dist "RustySnip-$version-windows-x64-Setup.exe"
+            Copy-Item -LiteralPath $candidate -Destination $setupExe -Force
+        }
     } else {
-        Write-Host 'iscc (Inno Setup) no encontrado: se omite RustySnip-Setup.exe (usa el ZIP de setup).'
+        Write-Host 'iscc (Inno Setup) no encontrado: se omite el Setup.exe (usa el ZIP de setup).'
     }
 
     # Checksums SHA-256.

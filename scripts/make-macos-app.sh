@@ -66,3 +66,10 @@ codesign --force --deep -s - "$APP"
 mkdir -p dist
 ditto -c -k --keepParent "$APP" "dist/RustySnip-${VERSION}-macos.zip"
 echo "Creado dist/RustySnip-${VERSION}-macos.zip"
+
+# DMG instalador: .app + enlace a /Applications (arrastrar para instalar).
+DMG_STAGE="$(mktemp -d)"
+cp -R "$APP" "$DMG_STAGE/"
+ln -s /Applications "$DMG_STAGE/Applications"
+hdiutil create -volname "RustySnip" -srcfolder "$DMG_STAGE" -ov -format UDZO "dist/RustySnip-${VERSION}-macos.dmg"
+echo "Creado dist/RustySnip-${VERSION}-macos.dmg"

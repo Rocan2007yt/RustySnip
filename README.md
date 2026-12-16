@@ -195,7 +195,7 @@ Ajustes. Los registros (sin capturas ni textos) quedan en
 
 ## Distribución
 
-Generar los paquetes (ZIP portable + ZIP de setup por usuario + checksums):
+Generar los paquetes de Windows (ZIP portable + Setup.exe si Inno Setup está instalado + checksums):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
@@ -204,30 +204,31 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 Salida en `dist\` (no versionada):
 
 - `RustySnip-<versión>-portable.zip` — `rustysnip.exe` + README + LICENSE, sin instalar.
-- `RustySnip-<versión>-setup.zip` — instalador por usuario sin administrador:
-  descomprimir y ejecutar `install.ps1` (copia a `%LOCALAPPDATA%\Programs\RustySnip`,
-  accesos directos y entrada en *Aplicaciones*; `-AutoStart` activa el inicio
-  con Windows). Desinstala desde Configuración o con `uninstall.ps1`.
-  Si Inno Setup (`iscc`) está en el PATH, el mismo script genera además
-  `RustySnip-Setup.exe` desde `installer\RustySnip.iss`.
+- `RustySnip-<versión>-windows-x64-Setup.exe` — instalador Inno Setup por
+  usuario (sin administrador): doble clic, accesos directos y entrada en
+  *Aplicaciones*; tarea opcional de inicio con Windows. Se genera si Inno
+  Setup (`iscc`) está en el PATH desde `installer\RustySnip.iss` (en la CI
+  se instala con Chocolatey). El ZIP de setup por script (`install.ps1`)
+  sigue generándose en local como alternativa.
 - `SHA256SUMS.txt` — hashes SHA-256 de los artefactos, para subirlos junto al release.
 
-**macOS y Linux (v0.2):** los paquetes se compilan en GitHub Actions
+**macOS y Linux (v0.2+):** los paquetes se compilan en GitHub Actions
 (`.github/workflows/build.yml`, solo compilar):
 
-- `RustySnip-<versión>-macos.zip` — `RustySnip.app` (firma ad-hoc, sin
-  notarizar: la primera apertura es con clic derecho → *Abrir*). Requiere
-  conceder el permiso de **grabación de pantalla** a RustySnip en
+- `RustySnip-<versión>-macos.dmg` — imagen de disco con `RustySnip.app`
+  (firma ad-hoc, sin notarizar: la primera apertura es con clic derecho →
+  *Abrir*). Ábrela, arrastra la app a *Aplicaciones* y concede el permiso
+  de **grabación de pantalla** a RustySnip en
   *Ajustes del Sistema → Privacidad y seguridad*.
-- `RustySnip-<versión>-linux-x86_64.AppImage` — ejecutable para casi todas
-  las distros modernas (glibc ≥ 2.39, p. ej. Ubuntu 24.04+; necesita FUSE o
-  `--appimage-extract-and-run`).
-- `RustySnip-<versión>-linux-x64.tar.gz` — binario + `.desktop` + icono.
+- `RustySnip-<versión>-linux-x86_64.AppImage` — el instalador/ejecutable
+  universal de Linux: un único fichero para casi todas las distros modernas
+  (glibc ≥ 2.39, p. ej. Ubuntu 24.04+; necesita FUSE o
+  `--appimage-extract-and-run`). Sin ZIPs ni tarballs en la release.
 
-En macOS/Linux el alcance v0.2 es captura + editor + portapapeles + bandeja;
-el vídeo usa otro encoder (ffmpeg), el OCR usa Tesseract del sistema o
-empaquetado (si falta, la app avisa y sigue), y el audio del sistema en
-macOS no está disponible por API pública (el micrófono sí).
+En macOS/Linux el alcance es captura + editor + OCR + vídeo/GIF + audio
+(micrófono; el audio del sistema en macOS no está disponible por API
+pública): el vídeo usa otro encoder (ffmpeg), el OCR Tesseract del sistema
+o empaquetado (si falta, la app avisa y sigue).
 
 **Publicar en GitHub (manual):** crear el tag/release desde la web, subir los
 ZIP de `dist\` + `SHA256SUMS.txt`, y fijar la imagen de social preview
