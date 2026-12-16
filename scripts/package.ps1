@@ -71,6 +71,7 @@ try {
         if (Test-Path -LiteralPath $candidate) {
             $setupExe = Join-Path $dist "RustySnip-$version-windows-x64-Setup.exe"
             Copy-Item -LiteralPath $candidate -Destination $setupExe -Force
+            Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
         }
     } else {
         Write-Host 'iscc (Inno Setup) no encontrado: se omite el Setup.exe (usa el ZIP de setup).'

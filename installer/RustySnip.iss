@@ -16,6 +16,7 @@ AppVersion={#AppVersion}
 AppPublisher=RustySnip
 LicenseFile=..\LICENSE
 PrivilegesRequired=lowest
+DisableStartupPrompt=yes
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes

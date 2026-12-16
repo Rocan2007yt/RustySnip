@@ -33,9 +33,21 @@ jobs:
           $setup = Get-ChildItem dist/RustySnip-*-windows-x64-Setup.exe | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe no encontrado en dist/" }
           $innoLog = Join-Path $env:TEMP 'innosetup.log'
-          & $setup.FullName /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/LOG=$innoLog"
-          Write-Host "Setup exit code: $LASTEXITCODE"
-          if (Test-Path $innoLog) { Get-Content $innoLog -Tail 30 }
+          function Show-InnoLogs {
+              Write-Host "--- Inno log (/LOG): $innoLog ---"
+              if (Test-Path $innoLog) { Get-Content $innoLog -Tail 60 } else { Write-Host "(sin log en $innoLog)" }
+              Write-Host "--- Inno Setup Log por defecto en $env:TEMP ---"
+              $defaultLogs = Get-ChildItem (Join-Path $env:TEMP 'Setup Log *.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+              foreach ($log in $defaultLogs) {
+                  Write-Host "--- $($log.FullName) ---"
+                  Get-Content $log.FullName -Tail 60
+              }
+              if (-not $defaultLogs) { Write-Host "(sin 'Setup Log *.txt' en $env:TEMP)" }
+          }
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$innoLog`"") -Wait -PassThru
+          Write-Host "Setup exit code: $($p.ExitCode)"
+          Show-InnoLogs
+          if ($p.ExitCode -ne 0) { throw "Setup.exe falló con exit code $($p.ExitCode)" }
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip\rustysnip.exe'
           if (-not (Test-Path $exe)) { throw "smoke: el exe no quedó instalado" }
           $p = Start-Process $exe -PassThru
@@ -43,8 +55,12 @@ jobs:
           if ($p.HasExited) { throw "smoke: la app murió al arrancar" }
           Stop-Process -Id $p.Id -Force
           $unins = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip\unins000.exe'
-          & $unins /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-          Start-Sleep -Seconds 3
+          $u = Start-Process -FilePath $unins -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-') -Wait -PassThru
+          Write-Host "Uninstall exit code: $($u.ExitCode)"
+          Show-InnoLogs
+          if ($u.ExitCode -ne 0) { throw "unins000.exe falló con exit code $($u.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(15)
+          while ((Test-Path $exe) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
           if (Test-Path $exe) { throw "smoke: uninstall no eliminó el exe" }
           Write-Host "Setup.exe smoke OK"
       - uses: actions/upload-artifact@v4
