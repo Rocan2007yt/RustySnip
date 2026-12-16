@@ -32,7 +32,10 @@ jobs:
         run: |
           $setup = Get-ChildItem dist/RustySnip-*-windows-x64-Setup.exe | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe no encontrado en dist/" }
-          & $setup.FullName /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          $innoLog = Join-Path $env:TEMP 'innosetup.log'
+          & $setup.FullName /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "/LOG=$innoLog"
+          Write-Host "Setup exit code: $LASTEXITCODE"
+          if (Test-Path $innoLog) { Get-Content $innoLog -Tail 30 }
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip\rustysnip.exe'
           if (-not (Test-Path $exe)) { throw "smoke: el exe no quedó instalado" }
           $p = Start-Process $exe -PassThru
