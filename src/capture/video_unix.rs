@@ -5,6 +5,7 @@
 //! enlazado y mezcla el audio de `cpal`. La pausa excluye su duración
 //! del reloj de medios igual que en Windows.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -89,6 +90,10 @@ pub struct RegionRecorder {
 
 impl RegionRecorder {
     pub fn start(request: RegionRequest) -> Result<Self, String> {
+        if let Some(dir) = request.output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("no se pudo crear la carpeta de grabaciones: {e}"))?;
+        }
         let (even_rect, crop) = compute_crop(&request.rect, &request.monitor.bounds)
             .ok_or_else(|| "la región seleccionada es demasiado pequeña".to_string())?;
         let fps = match request.settings.fps {
@@ -239,7 +244,8 @@ struct RecordJob {
 
 impl RecordJob {
     fn run(mut self) -> Result<(), String> {
-        let result = self.run_inner();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_inner()))
+            .unwrap_or_else(|_| Err("falló el hilo de grabación".to_string()));
         self.done.store(true, Ordering::Relaxed);
         result
     }
@@ -312,7 +318,7 @@ impl RecordJob {
         // Timescale del muxer MP4 para vídeo: el tb del stream manda sobre
         // el timescale del track; con 1/15360 los pts rescalados coinciden.
         vstream.set_time_base((1, 15360));
-        let video_time_base = vstream.time_base();
+
 
         // --- Audio (AAC nativo, siempre creada: permite toggles en caliente) ---
         let aac_codec = ffmpeg::encoder::find_by_name("aac")
@@ -341,11 +347,21 @@ impl RecordJob {
             .map_err(|e| format!("abriendo AAC: {e}"))?;
         astream.set_parameters(&aenc);
         astream.set_time_base((1, 48_000));
-        let audio_time_base = astream.time_base();
+
 
         output
             .write_header()
             .map_err(|e| format!("cabecera MP4: {e}"))?;
+        let video_time_base = output.stream(video_index)
+            .ok_or("stream de vídeo ausente")?.time_base();
+        let audio_time_base = output.stream(audio_index)
+            .ok_or("stream de audio ausente")?.time_base();
+        let audio_frame_size = aenc.frame_size() as usize;
+        if audio_frame_size == 0 {
+            return Err("tamaño de frame AAC inválido".to_string());
+        }
+        let mut audio_pending = VecDeque::<u8>::new();
+        let mut last_video_pts = -1i64;
 
         let mut scaler = ffmpeg::software::scaling::Context::get(
             Pixel::RGBA,
@@ -389,7 +405,7 @@ impl RecordJob {
             if let Ok(mut stats) = self.shared.lock() {
                 stats.paused = paused;
             }
-            if self.force_stop.load(Ordering::Relaxed) {
+            if self.force_stop.load(Ordering::Relaxed) || (stop_requested && last_video_pts >= 0) {
                 break;
             }
             if paused {
@@ -437,6 +453,9 @@ impl RecordJob {
                 }
             };
             let (cx0, cy0, cx1, cy1) = self.crop;
+            if cx1 > captured.width() || cy1 > captured.height() {
+                return Err("el tamaño del monitor cambió durante la grabación".to_string());
+            }
             let cropped = image::imageops::crop_imm(
                 &captured,
                 cx0,
@@ -463,7 +482,9 @@ impl RecordJob {
             scaler
                 .run(&rgba_frame, &mut yuv_frame)
                 .map_err(|e| format!("escalando frame: {e}"))?;
-            yuv_frame.set_pts(Some((media_elapsed.as_secs_f64() * fps as f64) as i64));
+            let pts = ((media_elapsed.as_secs_f64() * fps as f64) as i64).max(last_video_pts + 1);
+            yuv_frame.set_pts(Some(pts));
+            last_video_pts = pts;
             venc.send_frame(&yuv_frame)
                 .map_err(|e| format!("encoder de vídeo: {e}"))?;
             while venc.receive_packet(&mut packet).is_ok() {
@@ -484,49 +505,16 @@ impl RecordJob {
                 if chunk.captured_at < first_at {
                     continue;
                 }
-                let frames = chunk.samples.len() / 4;
-                if frames == 0 {
-                    continue;
-                }
-                let mut aframe = AudioFrame::new(
-                    ffmpeg::format::Sample::F32(ffmpeg::util::format::sample::Type::Planar),
-                    frames,
-                    ffmpeg::ChannelLayout::STEREO,
-                );
-                aframe.set_rate(48_000);
-                // Desentrelazar i16 estéreo a planos float L/R.
-                let mut left = aframe.data_mut(0).to_vec();
-                let mut right = aframe.data_mut(1).to_vec();
-                for i in 0..frames {
-                    let l = i16::from_le_bytes([chunk.samples[i * 4], chunk.samples[i * 4 + 1]])
-                        as f32
-                        / 32768.0;
-                    let r = i16::from_le_bytes([chunk.samples[i * 4 + 2], chunk.samples[i * 4 + 3]])
-                        as f32
-                        / 32768.0;
-                    if i * 4 + 4 <= left.len() {
-                        left[i * 4..i * 4 + 4].copy_from_slice(&l.to_le_bytes());
-                    }
-                    if i * 4 + 4 <= right.len() {
-                        right[i * 4..i * 4 + 4].copy_from_slice(&r.to_le_bytes());
-                    }
-                }
-                aframe.data_mut(0)[..left.len()].copy_from_slice(&left);
-                aframe.data_mut(1)[..right.len()].copy_from_slice(&right);
-                aframe.set_pts(Some(audio_samples_sent as i64));
-                aenc.send_frame(&aframe)
-                    .map_err(|e| format!("encoder de audio: {e}"))?;
-                audio_samples_sent += frames as u64;
-                while aenc.receive_packet(&mut packet).is_ok() {
-                    packet.set_stream(audio_index);
-                    if packet.dts().is_none() {
-                        packet.set_dts(packet.pts());
-                    }
-                    packet.rescale_ts((1, 48_000), audio_time_base);
-                    packet
-                        .write_interleaved(&mut output)
-                        .map_err(|e| format!("escribiendo audio: {e}"))?;
-                }
+                audio_pending.extend(chunk.samples);
+            }
+            // AAC requiere bloques de tamaño fijo (normalmente 1024 muestras);
+            // los chunks de captura tienen 480. Nunca enviar frames parciales
+            // hasta el cierre del encoder.
+            while audio_pending.len() >= audio_frame_size * 4 {
+                let bytes: Vec<u8> = audio_pending.drain(..audio_frame_size * 4).collect();
+                encode_audio(&mut aenc, &mut output, &mut packet, audio_index,
+                    audio_time_base, &bytes, audio_samples_sent)?;
+                audio_samples_sent += audio_frame_size as u64;
             }
 
             if let Ok(mut stats) = self.shared.lock() {
@@ -547,30 +535,77 @@ impl RecordJob {
             }
         }
 
+        if last_video_pts < 0 {
+            return Err("la grabación no contiene ningún frame".to_string());
+        }
+        if !audio_pending.is_empty() {
+            // Rellenar el último frame; evita perder los últimos samples.
+            audio_pending.resize(audio_frame_size * 4, 0);
+            let bytes: Vec<u8> = audio_pending.drain(..).collect();
+            encode_audio(&mut aenc, &mut output, &mut packet, audio_index,
+                audio_time_base, &bytes, audio_samples_sent)?;
+        }
         // Flush de ambos encoders y trailer del contenedor.
-        let _ = venc.send_eof();
+        venc.send_eof().map_err(|e| format!("finalizando encoder de vídeo: {e}"))?;
         while venc.receive_packet(&mut packet).is_ok() {
             packet.set_stream(video_index);
             if packet.dts().is_none() {
                 packet.set_dts(packet.pts());
             }
             packet.rescale_ts((1, fps as i32), video_time_base);
-            let _ = packet.write_interleaved(&mut output);
+            packet.write_interleaved(&mut output).map_err(|e| format!("finalizando paquetes: {e}"))?;
         }
-        let _ = aenc.send_eof();
+        aenc.send_eof().map_err(|e| format!("finalizando encoder de audio: {e}"))?;
         while aenc.receive_packet(&mut packet).is_ok() {
             packet.set_stream(audio_index);
             if packet.dts().is_none() {
                 packet.set_dts(packet.pts());
             }
             packet.rescale_ts((1, 48_000), audio_time_base);
-            let _ = packet.write_interleaved(&mut output);
+            packet.write_interleaved(&mut output).map_err(|e| format!("finalizando paquetes: {e}"))?;
         }
         output
             .write_trailer()
             .map_err(|e| format!("finalizando MP4: {e}"))?;
         Ok(())
     }
+}
+
+fn encode_audio(
+    encoder: &mut ffmpeg::encoder::Audio,
+    output: &mut ffmpeg::format::context::Output,
+    packet: &mut ffmpeg::Packet,
+    stream_index: usize,
+    time_base: ffmpeg::Rational,
+    samples: &[u8],
+    pts: u64,
+) -> Result<(), String> {
+    let frames = samples.len() / 4;
+    let mut aframe = AudioFrame::new(
+        ffmpeg::format::Sample::F32(ffmpeg::util::format::sample::Type::Planar),
+        frames,
+        ffmpeg::ChannelLayout::STEREO,
+    );
+    aframe.set_rate(48_000);
+    for channel in 0..2 {
+        let plane = aframe.data_mut(channel);
+        for (i, sample) in samples.chunks_exact(4).enumerate() {
+            let at = channel * 2;
+            let value = i16::from_le_bytes([sample[at], sample[at + 1]]) as f32 / 32768.0;
+            plane[i * 4..i * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+    }
+    aframe.set_pts(Some(pts as i64));
+    encoder.send_frame(&aframe).map_err(|e| format!("encoder de audio: {e}"))?;
+    while encoder.receive_packet(packet).is_ok() {
+        packet.set_stream(stream_index);
+        if packet.dts().is_none() {
+            packet.set_dts(packet.pts());
+        }
+        packet.rescale_ts((1, 48_000), time_base);
+        packet.write_interleaved(output).map_err(|e| format!("escribiendo audio: {e}"))?;
+    }
+    Ok(())
 }
 
 fn copy_rgba_into_frame(image: &RgbaImage, frame: &mut VideoFrame) {

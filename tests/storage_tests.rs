@@ -87,3 +87,26 @@ fn history_toml_roundtrip() {
     let back: RecentHistoryFile = toml::from_str(&text).expect("deserializar historial");
     assert_eq!(back, history);
 }
+
+#[test]
+fn parallel_png_saves_never_overwrite() {
+    let dir = temp_dir("parallel-save");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8u8).map(|id| {
+        let dir = dir.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            let rgba = image::RgbaImage::from_pixel(32, 32, image::Rgba([id, 2, 3, 255]));
+            barrier.wait();
+            let path = save_png(&image::DynamicImage::ImageRgba8(rgba), &dir, parts()).unwrap();
+            (path, id)
+        })
+    }).collect();
+    let mut paths = std::collections::HashSet::new();
+    for handle in handles {
+        let (path, id) = handle.join().unwrap();
+        assert!(paths.insert(path.clone()), "duplicate filename");
+        assert_eq!(image::open(path).unwrap().to_rgba8().get_pixel(0, 0).0, [id, 2, 3, 255]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

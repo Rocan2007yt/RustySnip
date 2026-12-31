@@ -50,11 +50,16 @@ impl StereoResampler {
         self.queue.extend(frames.iter().copied());
     }
 
+    pub fn chunk_ready(&self) -> bool {
+        let ratio = self.in_rate as f64 / OUTPUT_RATE as f64;
+        let required = (CHUNK_FRAMES as f64 * ratio).ceil() as usize + 2;
+        self.queue.len() >= required
+    }
+
     /// Saca exactamente 480 frames (10 ms) si hay suficientes de entrada.
     pub fn pop_chunk(&mut self) -> Option<Vec<[f32; 2]>> {
         let ratio = self.in_rate as f64 / OUTPUT_RATE as f64;
-        let required = (CHUNK_FRAMES as f64 * ratio).ceil() as usize + 2;
-        if self.queue.len() < required {
+        if !self.chunk_ready() {
             return None;
         }
         let mut out = Vec::with_capacity(CHUNK_FRAMES);

@@ -339,6 +339,10 @@ pub struct RegionRecorder {
 impl RegionRecorder {
     /// Arranca la captura en su propio hilo (vía `start_free_threaded`).
     pub fn start(request: RegionRequest) -> Result<Self, String> {
+        if let Some(dir) = request.output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("no se pudo crear la carpeta de grabaciones: {e}"))?;
+        }
         let (even_rect, crop) = compute_crop(&request.rect, &request.monitor.bounds)
             .ok_or_else(|| "la región seleccionada es demasiado pequeña".to_string())?;
         let fps = match request.settings.fps {

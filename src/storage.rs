@@ -91,11 +91,25 @@ pub fn save_png(
 ) -> Result<PathBuf, StorageError> {
     std::fs::create_dir_all(dir)
         .map_err(|e| StorageError::CreateDir(dir.to_path_buf(), e.to_string()))?;
-    let path = unique_png_path(dir, now);
-    image
-        .save(&path)
-        .map_err(|e| StorageError::Write(path.clone(), e.to_string()))?;
-    Ok(path)
+    loop {
+        let path = unique_png_path(dir, now);
+        let file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(StorageError::Write(path, e.to_string())),
+        };
+        let mut writer = std::io::BufWriter::new(file);
+        use std::io::Write;
+        let result = image.write_to(&mut writer, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())
+            .and_then(|_| writer.flush().map_err(|e| e.to_string()));
+        drop(writer);
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&path);
+            return Err(StorageError::Write(path, e));
+        }
+        return Ok(path);
+    }
 }
 
 // ---------------------------------------------------------------------------

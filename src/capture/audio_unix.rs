@@ -213,6 +213,12 @@ pub fn spawn_mixer(
                             if sources[i].resampler.queued_frames() > OUTPUT_RATE as usize * 2 {
                                 sources[i].resampler.reset();
                             }
+                        }
+                        if !active.iter().all(|&i| sources[i].resampler.chunk_ready()) {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        for &i in &active {
                             match sources[i].resampler.pop_chunk() {
                                 Some(chunk) => chunks.push(chunk),
                                 None => {

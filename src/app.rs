@@ -344,6 +344,8 @@ impl RustySnipApp {
             Err(e) => {
                 tracing::error!("falló la captura: {e}");
                 self.state = AppState::Idle;
+                self.pending_ocr_after_capture = false;
+                self.next_capture_is_video = false;
                 self.notice = Some(format!("No se pudo capturar la pantalla: {e}"));
                 self.open_settings(ctx);
                 return;
@@ -570,7 +572,7 @@ impl RustySnipApp {
             // handler: se finaliza el encoder desde aquí como último recurso.
             rec.recorder.force_finish();
         }
-        if !finished && !force {
+        if !finished {
             return;
         }
 
@@ -677,6 +679,8 @@ impl RustySnipApp {
 
     fn handle_outcome(&mut self, ctx: &egui::Context, outcome: OverlayOutcome) {
         let Some(session) = self.session.take() else {
+            self.pending_ocr_after_capture = false;
+            self.next_capture_is_video = false;
             self.state = AppState::Idle;
             return;
         };
@@ -685,11 +689,13 @@ impl RustySnipApp {
         self.next_capture_is_video = false;
         match outcome {
             OverlayOutcome::Cancel => {
+                self.pending_ocr_after_capture = false;
                 // Sin archivos ni portapapeles: la única salida que escribe
                 // está tras confirmar, más abajo.
                 self.status = self.texts().cancelled.to_string();
             }
             OverlayOutcome::CopyText(text) => {
+                self.pending_ocr_after_capture = false;
                 let english = Language::from_code(&self.config.ui.language) == Language::En;
                 match clipboard::copy_text(&text) {
                     Ok(()) => {
@@ -707,6 +713,7 @@ impl RustySnipApp {
             }
             OverlayOutcome::Confirm(selection) => {
                 if is_video {
+                    self.pending_ocr_after_capture = false;
                     // Grabación de región (Hito 4): se espera a que el overlay
                     // desaparezca antes de arrancar la captura.
                     let target = match &selection {
@@ -740,6 +747,7 @@ impl RustySnipApp {
                             };
                         }
                         None => {
+                            self.pending_ocr_after_capture = false;
                             self.notice = Some(self.texts().cancelled.to_string());
                             self.open_settings(ctx);
                         }
@@ -780,6 +788,7 @@ impl RustySnipApp {
                     match image {
                         Some(image) => self.finish_capture(ctx, image),
                         None => {
+                            self.pending_ocr_after_capture = false;
                             self.notice = Some(self.texts().cancelled.to_string());
                             self.open_settings(ctx);
                         }
@@ -980,6 +989,8 @@ impl eframe::App for RustySnipApp {
                 AppState::PreviewVideo => self.close_preview(&ctx),
                 _ => {
                     if matches!(self.state, AppState::Countdown { .. }) {
+                        self.pending_ocr_after_capture = false;
+                        self.next_capture_is_video = false;
                         self.state = AppState::Idle;
                     }
                     self.hide_root(&ctx);

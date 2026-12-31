@@ -2,7 +2,7 @@
 name: Validate installers
 on:
   push:
-    branches: [fix/validate-installers]
+    branches: [fix/validate-installers, fix/release-readiness]
   workflow_dispatch:
 permissions:
   contents: read
@@ -103,12 +103,18 @@ jobs:
             libegl-dev libgl1-mesa-dev libgbm-dev \
             libgtk-3-dev libayatana-appindicator3-dev \
             libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-spa \
-            libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb dpkg-dev desktop-file-utils patchelf libfuse2t64
+            libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb xauth x11-xserver-utils fonts-dejavu-core dpkg-dev desktop-file-utils patchelf libfuse2t64
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
         run: cargo test --locked
       - name: Build release
         run: cargo build --locked --release
+      - name: Functional X11 capture, OCR, video and GIF
+        timeout-minutes: 5
+        env:
+          RUSTYSNIP_SYNTHETIC_DISPLAY: '1'
+          LANG: C.UTF-8
+        run: xvfb-run -a -s '-screen 0 1024x768x24' cargo test --locked --test linux_functional_tests -- --ignored --nocapture
       - name: Package native DEB
         shell: bash
         run: |
