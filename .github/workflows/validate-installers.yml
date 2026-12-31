@@ -311,7 +311,7 @@ jobs:
           mv "$LDAI_OUTPUT" dist/
           python3 scripts/verify-appimage-runtime.py "$runtime" "dist/$LDAI_OUTPUT"
           test "$(env -u LD_LIBRARY_PATH "dist/$LDAI_OUTPUT" --appimage-offset)" = 944632
-          env -u LD_LIBRARY_PATH "dist/$LDAI_OUTPUT" --appimage-version | grep -Fx 'AppImage runtime version: https://github.com/AppImage/type2-runtime/commit/fedfad5'
+          env -u LD_LIBRARY_PATH "dist/$LDAI_OUTPUT" --appimage-version 2>&1 | grep -Fx 'AppImage runtime version: https://github.com/AppImage/type2-runtime/commit/fedfad5'
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
           appdir="$RUNNER_TEMP/squashfs-root"
           cmp docs/DISTRIBUTION_NOTICE.md "$appdir/usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md"
