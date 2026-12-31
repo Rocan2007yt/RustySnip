@@ -170,3 +170,27 @@ crate/native dependency license audit and complete source capture still
 apply as above. Do not alter the MIT source license by implication. Final
 combined-distribution terms, H.264/AAC patent considerations, all source
 and notices remain explicit pre-release gates requiring owner review.
+
+
+## Pinned AppImage runtime
+
+The Linux packaging workflow pins the exact upstream Type-2 runtime used by
+the successful preceding validation: commit
+[**fedfad51acc2860b2916a1eef32ba4a500ff31ef**](https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef),
+build [39320578745](https://github.com/AppImage/type2-runtime/actions/runs/39320578745),
+original raw SHA256 `617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`.
+The original verified runtime is passed via `LDAI_RUNTIME_FILE` rather than
+silently allowing a moving runtime download. Validation checks the delivered
+ELF prefix is identical except for the expected 16-byte `.digest_md5`
+payload-specific section, and verifies the 944632-byte runtime offset and
+embedded commit string.
+
+Preserve the exact runtime file and corresponding source in the Linux
+source asset: Type-2 runtime source, patched libfuse 3.15.0, squashfuse 0.5.2,
+and the exact archived Alpine build recipes and source patches for zstd
+1.5.6-r2, zlib 1.3.2-r1, mimalloc2 2.1.7-r0 and musl 1.2.5-r11.
+The source snapshot matching the upstream build is Alpine aports commit
+`8f01bd5af18e4f66b7df105bdd7cab10de2ee1fa`. Keep source and licenses with
+the release, and rebuild against that exact runtime, not a future moving
+continuous tag. The historical link command and source provenance are
+part of the source audit.

@@ -271,6 +271,14 @@ jobs:
           curl --fail --location --retry 3 -o /tmp/linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
           echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy-x86_64.AppImage' | sha256sum -c -
           chmod +x /tmp/linuxdeploy-x86_64.AppImage
+          # linuxdeploy's appimagetool otherwise downloads a moving runtime.
+          # Pin the official exact fedfad51 bytes already used in validated #7.
+          runtime="$RUNNER_TEMP/rustysnip-appimage-runtime-x86_64"
+          curl --fail --location --retry 3 -o "$runtime" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+          echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  $runtime" | sha256sum -c -
+          export LDAI_RUNTIME_FILE="$runtime"
+          cp "$runtime" "$RUSTYSNIP_MEDIA_SOURCE_DIR/runtime-x86_64"
+          printf '%s\n' 'Runtime upstream source: https://github.com/AppImage/type2-runtime/tree/fedfad51acc2860b2916a1eef32ba4a500ff31ef' 'Runtime upstream build: https://github.com/AppImage/type2-runtime/actions/runs/39320578745' 'runtime-x86_64 SHA256: 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46' > "$RUSTYSNIP_MEDIA_SOURCE_DIR/APPIMAGE_RUNTIME_PROVENANCE.txt"
           export LDAI_OUTPUT="RustySnip-$VERSION-linux-x64.AppImage"
           libdir=/usr/lib/x86_64-linux-gnu
           # Include the coherent keyboard pair and XCB keyboard extension
@@ -291,6 +299,9 @@ jobs:
             "${media_args[@]}" -d AppDir/usr/share/applications/rustysnip.desktop -i AppDir/usr/share/icons/hicolor/256x256/apps/rustysnip.png --output appimage
           test -s "$LDAI_OUTPUT"
           mv "$LDAI_OUTPUT" dist/
+          python3 scripts/verify-appimage-runtime.py "$runtime" "dist/$LDAI_OUTPUT"
+          test "$(env -u LD_LIBRARY_PATH "dist/$LDAI_OUTPUT" --appimage-offset)" = 944632
+          env -u LD_LIBRARY_PATH "dist/$LDAI_OUTPUT" --appimage-version | grep -Fx 'AppImage runtime version: https://github.com/AppImage/type2-runtime/commit/fedfad5'
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
           appdir="$RUNNER_TEMP/squashfs-root"
           cmp docs/DISTRIBUTION_NOTICE.md "$appdir/usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md"
