@@ -143,6 +143,8 @@ pub struct RustySnipApp {
     state: AppState,
     settings_open: bool,
     quit_requested: bool,
+    /// No esconder una app cuya bandeja no está disponible.
+    keep_settings_visible: bool,
     status: String,
     notice: Option<String>,
     hotkey_edit: String,
@@ -255,6 +257,15 @@ impl RustySnipApp {
                 None
             }
         };
+        let keep_settings_visible = tray.is_none()
+            || (cfg!(target_os = "linux")
+                && std::env::var("XDG_SESSION_TYPE")
+                    .is_ok_and(|v| v.eq_ignore_ascii_case("wayland")));
+        let settings_open = keep_settings_visible || cfg!(target_os = "linux");
+        if settings_open {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
         Self {
             folder_edit: config.storage.image_dir.clone().unwrap_or_default(),
             hotkey_edit: config.hotkeys.capture_image.clone(),
@@ -265,8 +276,9 @@ impl RustySnipApp {
             hotkey,
             tray,
             state: AppState::Idle,
-            settings_open: false,
+            settings_open,
             quit_requested: false,
+            keep_settings_visible,
             status: texts.ready.to_string(),
             notice,
             session: None,
@@ -331,6 +343,10 @@ impl RustySnipApp {
     }
 
     fn hide_root(&mut self, ctx: &egui::Context) {
+        if self.keep_settings_visible && self.state == AppState::Idle && !self.quit_requested {
+            self.open_settings(ctx);
+            return;
+        }
         self.settings_open = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
@@ -796,6 +812,9 @@ impl RustySnipApp {
                 }
             }
         }
+        if self.keep_settings_visible && self.state == AppState::Idle {
+            self.open_settings(ctx);
+        }
     }
 
     fn finish_capture(&mut self, ctx: &egui::Context, image: RgbaImage) {
@@ -925,14 +944,20 @@ impl eframe::App for RustySnipApp {
     /// UI, pero sí llama a `logic()` cuando pedimos repintados (abajo).
     /// Aquí se polleaan bandeja/atajo y avanzan los temporizadores.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        crate::tray::poll_events();
         self.poll_events(ctx);
         self.poll_ocr();
         self.poll_recording(ctx);
         self.poll_gif();
         self.update_timers(ctx);
         if self.quit_requested {
-            self.quit_requested = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if let Some(rec) = &mut self.recording {
+                rec.recorder.request_stop();
+                rec.stop_requested_at.get_or_insert_with(Instant::now);
+            } else {
+                clipboard::release();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         // Cadencia de sondeo: en reposo son ~10 despertares/s sin apenas CPU;
         // seleccionando, más fluido para que el overlay responda.
@@ -968,6 +993,18 @@ impl eframe::App for RustySnipApp {
             self.affinity_applied = false;
         }
 
+        // El cierre explícito debe pasar incluso desde Ajustes o el editor.
+        if self.quit_requested && self.recording.is_none() {
+            return;
+        }
+        if self.keep_settings_visible
+            && self.state == AppState::Idle
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            clipboard::release();
+            self.quit_requested = true;
+            return;
+        }
         // Cerrar ajustes/editor/preview = volver a la bandeja, no salir.
         // Cerrar durante una grabación = detenerla conservando el archivo.
         if (self.settings_open
@@ -1033,6 +1070,8 @@ impl RustySnipApp {
             if let AppState::Countdown { until } = self.state {
                 if ctx.input(|i| i.key_pressed(Key::Escape)) {
                     self.state = AppState::Idle;
+                    self.pending_ocr_after_capture = false;
+                    self.next_capture_is_video = false;
                     self.hide_root(&ctx);
                     self.status = self.texts().cancelled.to_string();
                     return;
@@ -1525,6 +1564,20 @@ impl RustySnipApp {
                 if ui.button(texts.new_capture_button).clicked() {
                     let ctx = ui.ctx().clone();
                     self.begin_capture(&ctx);
+                    return;
+                }
+                if ui.button(texts.ocr_direct).clicked() {
+                    self.pending_ocr_after_capture = true;
+                    self.begin_capture(&ui.ctx().clone());
+                    return;
+                }
+                if ui.button(texts.record_video).clicked() {
+                    self.next_capture_is_video = true;
+                    self.begin_capture(&ui.ctx().clone());
+                    return;
+                }
+                if ui.button(texts.exit).clicked() {
+                    self.quit_requested = true;
                     return;
                 }
                 ui.separator();

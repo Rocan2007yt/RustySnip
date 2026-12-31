@@ -259,6 +259,9 @@ certificado de código, SmartScreen puede mostrar una advertencia la primera vez
 - **Linux**: la captura en Wayland depende del compositor/portal (en algunos
   entornos con `xcap`/PipeWire puede fallar con aviso claro; en X11/XWayland
   funciona). La bandeja en GNOME puede requerir la extensión AppIndicator.
+  En Linux los ajustes se muestran al iniciar y ofrecen botones para captura,
+  OCR, vídeo y salir; cuando no hay bandeja o se detecta Wayland se vuelven
+  a mostrar al acabar cada captura.
   Los binarios Linux están compilados contra glibc ≥ 2.39 (Ubuntu 24.04+).
 - **Barra de modos**: se muestra en el monitor principal; en el resto de monitores
   puedes cambiar de modo con las teclas `R`/`L`/`V`/`P`.

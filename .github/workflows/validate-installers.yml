@@ -164,11 +164,19 @@ jobs:
           test -s "$LDAI_OUTPUT"
           mv "$LDAI_OUTPUT" dist/
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata)
-      - name: Smoke AppImage (xvfb, best effort)
-        continue-on-error: true
+      - name: Smoke AppImage (isolated X11; must stay running)
+        timeout-minutes: 2
         run: |
           export APPIMAGE_EXTRACT_AND_RUN=1
-          timeout 10 xvfb-run -a ./dist/*.AppImage || test $? -eq 124
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          rc=0
+          timeout 10 xvfb-run -a -s '-screen 0 1024x768x24' ./dist/*.AppImage || rc=$?
+          test "$rc" -eq 124
+          test -d "$XDG_CONFIG_HOME/RustySnip/logs"
+          if grep -R -F 'la aplicación terminó con error' "$XDG_CONFIG_HOME/RustySnip/logs"; then
+            echo "AppImage startup failed"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64-appimage-validation

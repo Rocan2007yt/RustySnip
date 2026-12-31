@@ -4420,6 +4420,7 @@ dependencies = [
  "egui",
  "ffmpeg-next",
  "global-hotkey",
+ "gtk",
  "image",
  "pollster",
  "raw-window-handle",

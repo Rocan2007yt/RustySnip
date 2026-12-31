@@ -47,6 +47,10 @@ pub fn build_tray(
     tooltip: &str,
     light_theme_taskbar: bool,
 ) -> Result<Tray, TrayError> {
+    // El backend AppIndicator/muda necesita GTK inicializado en el mismo hilo
+    // que crea el menú. eframe usa winit, que no inicializa GTK.
+    #[cfg(target_os = "linux")]
+    gtk::init().map_err(|e| TrayError::Build(format!("GTK: {e}")))?;
     // Tema claro de Windows -> icono naranja (contrasta); oscuro -> blanco.
     let icon_bytes: &[u8] = if light_theme_taskbar {
         include_bytes!("../assets/iconos/rusty-snip-tray-naranja-64.png")
@@ -85,4 +89,17 @@ pub fn build_tray(
         .build()
         .map_err(|e| TrayError::Build(e.to_string()))?;
     Ok(Tray { _icon: tray })
+}
+
+/// eframe/winit no ejecuta el bucle GLib de la bandeja Linux.
+pub fn poll_events() {
+    #[cfg(target_os = "linux")]
+    if gtk::is_initialized() {
+        for _ in 0..32 {
+            if !gtk::events_pending() {
+                break;
+            }
+            gtk::main_iteration_do(false);
+        }
+    }
 }
