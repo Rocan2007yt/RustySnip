@@ -79,11 +79,43 @@ else
 fi
 test -f "$TESSDATA/eng.traineddata"
 cp "$TESSDATA"/*.traineddata "$APP/Contents/share/tessdata/"
-dylibbundler -od -b -x "$APP/Contents/MacOS/rustysnip" -d "$APP/Contents/Frameworks/" -p @executable_path/../Frameworks/
+# MacPorts binaries can have tight Mach-O header padding. @rpath/ is shorter
+# than /opt/local/lib/, unlike @executable_path/../Frameworks/ (which did not fit).
+BUNDLE_PREFIX='@executable_path/../Frameworks/'
+if [ "$PACKAGE_ARCH" = "x64" ]; then BUNDLE_PREFIX='@rpath/'; fi
+dylibbundler -od -b -x "$APP/Contents/MacOS/rustysnip" -d "$APP/Contents/Frameworks/" -p "$BUNDLE_PREFIX"
+if [ "$PACKAGE_ARCH" = "x64" ]; then
+  # The app's LC_RPATH makes @rpath references resolve from the relocated app.
+  # Strip non-bundle build paths to ensure the bundled libraries are used.
+  while IFS= read -r -d '' lib; do
+    while IFS= read -r rpath; do
+      case "$rpath" in
+        /opt/local/*|/opt/homebrew/*|/usr/local/*|/private/*|/Users/*)
+          install_name_tool -delete_rpath "$rpath" "$lib"
+          ;;
+      esac
+    done < <(otool -l "$lib" | awk '$1 == "cmd" && $2 == "LC_RPATH" {r=1; next} r && $1 == "path" {print $2; r=0}')
+  done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0)
+  RUNPATH='@executable_path/../Frameworks'
+  if ! otool -l "$APP/Contents/MacOS/rustysnip" | awk '$1 == "cmd" && $2 == "LC_RPATH" {r=1; next} r && $1 == "path" {print $2; r=0}' | grep -Fx "$RUNPATH"; then
+    install_name_tool -add_rpath "$RUNPATH" "$APP/Contents/MacOS/rustysnip"
+  fi
+  otool -l "$APP/Contents/MacOS/rustysnip" | awk '$1 == "cmd" && $2 == "LC_RPATH" {r=1; next} r && $1 == "path" {print $2; r=0}' | grep -Fx "$RUNPATH"
+fi
 while IFS= read -r -d '' lib; do
-  if otool -L "$lib" | tail -n +2 | grep -E '^[[:space:]]+(/opt/homebrew/|/opt/local/|/usr/local/|/private/|/Users/)'; then
+  DEPENDENCIES="$(otool -L "$lib" | tail -n +2)"
+  if printf '%s\n' "$DEPENDENCIES" | grep -E '^[[:space:]]+(/opt/homebrew/|/opt/local/|/usr/local/|/private/|/Users/)'; then
     echo "Unbundled dependency: $lib" >&2
     exit 1
+  fi
+  if [ "$PACKAGE_ARCH" = "x64" ]; then
+    while IFS= read -r dep; do
+      case "$dep" in
+        @rpath/*)
+          test -f "$APP/Contents/Frameworks/${dep#@rpath/}" || { echo "Missing bundled dependency: $dep in $lib" >&2; exit 1; }
+          ;;
+      esac
+    done < <(printf '%s\n' "$DEPENDENCIES" | awk '{print $1}')
   fi
 done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0)
 codesign --force --deep -s - "$APP"

@@ -234,6 +234,9 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.macho }}
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
+          if [ "$PACKAGE_ARCH" = "x64" ]; then
+            export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-headerpad_max_install_names"
+          fi
           cargo build --locked --release
           bash scripts/make-macos-validation-app.sh
       - uses: actions/upload-artifact@v4
