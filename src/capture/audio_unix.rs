@@ -146,27 +146,33 @@ pub fn spawn_mixer(
         .spawn(move || {
             let host = cpal::default_host();
             let mut sources: Vec<UnixSource> = Vec::new();
-            for kind in &kinds {
-                let enabled = match kind {
-                    AudioKind::Microphone => Arc::clone(&mic_enabled),
-                    AudioKind::SystemOutput => Arc::clone(&system_enabled),
-                };
-                match open_source(&host, *kind, enabled) {
-                    Ok(source) => sources.push(source),
-                    Err(e) => {
-                        let label = match kind {
-                            AudioKind::Microphone => "micrófono",
-                            AudioKind::SystemOutput => "audio del sistema",
-                        };
-                        let _ = status_tx.send(format!("{label}: {e}"));
+            let mut next_chunk_at = Instant::now();
+            while !stop.load(Ordering::Relaxed) {
+                sources.retain(|source| source.enabled.load(Ordering::Relaxed));
+                for kind in &kinds {
+                    let enabled = match kind {
+                        AudioKind::Microphone => Arc::clone(&mic_enabled),
+                        AudioKind::SystemOutput => Arc::clone(&system_enabled),
+                    };
+                    if !enabled.load(Ordering::Relaxed)
+                        || sources.iter().any(|source| source.kind == *kind)
+                    {
+                        continue;
+                    }
+                    match open_source(&host, *kind, Arc::clone(&enabled)) {
+                        Ok(source) => sources.push(source),
+                        Err(e) => {
+                            // Reflejar que la fuente no se pudo abrir y permitir
+                            // un reintento explícito desde el interruptor.
+                            enabled.store(false, Ordering::Relaxed);
+                            let label = match kind {
+                                AudioKind::Microphone => "micrófono",
+                                AudioKind::SystemOutput => "audio del sistema",
+                            };
+                            let _ = status_tx.send(format!("{label}: {e}"));
+                        }
                     }
                 }
-            }
-            if sources.is_empty() {
-                return;
-            }
-
-            while !stop.load(Ordering::Relaxed) {
                 let paused_now = paused.load(Ordering::Relaxed);
                 let mut drained_any = false;
 
@@ -199,60 +205,47 @@ pub fn spawn_mixer(
                     let _ = source.kind;
                 }
 
-                if !paused_now {
-                    let active: Vec<usize> = sources
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| s.enabled.load(Ordering::Relaxed))
-                        .map(|(i, _)| i)
-                        .collect();
-                    if !active.is_empty() {
-                        let mut chunks: Vec<Vec<[f32; 2]>> = Vec::new();
-                        let mut all_ready = true;
-                        for &i in &active {
-                            if sources[i].resampler.queued_frames() > OUTPUT_RATE as usize * 2 {
-                                sources[i].resampler.reset();
-                            }
-                        }
-                        if !active.iter().all(|&i| sources[i].resampler.chunk_ready()) {
-                            std::thread::sleep(Duration::from_millis(5));
+                // Un reloj de 10 ms continuo conserva la alineación con vídeo:
+                // las fuentes apagadas o temporalmente sin paquetes aportan
+                // silencio y una fuente lenta no bloquea a la otra.
+                if paused_now {
+                    next_chunk_at = Instant::now();
+                } else if Instant::now() >= next_chunk_at {
+                    next_chunk_at += Duration::from_millis(10);
+                    let mut chunks: Vec<Vec<[f32; 2]>> = Vec::new();
+                    for source in sources.iter_mut() {
+                        if !source.enabled.load(Ordering::Relaxed) {
                             continue;
                         }
-                        for &i in &active {
-                            match sources[i].resampler.pop_chunk() {
-                                Some(chunk) => chunks.push(chunk),
-                                None => {
-                                    all_ready = false;
-                                    break;
-                                }
-                            }
+                        if source.resampler.queued_frames() > OUTPUT_RATE as usize * 2 {
+                            source.resampler.reset();
                         }
-                        if all_ready && !chunks.is_empty() {
-                            let mut out = Vec::with_capacity(CHUNK_FRAMES * 2 * 2);
-                            for frame in 0..CHUNK_FRAMES {
-                                let mut l = 0.0f32;
-                                let mut r = 0.0f32;
-                                for chunk in &chunks {
-                                    l += chunk[frame][0];
-                                    r += chunk[frame][1];
-                                }
-                                for value in [l, r] {
-                                    let clamped = value.clamp(-1.0, 1.0);
-                                    out.extend_from_slice(
-                                        &((clamped * i16::MAX as f32) as i16).to_le_bytes(),
-                                    );
-                                }
-                            }
-                            if tx
-                                .send(AudioChunk {
-                                    captured_at: Instant::now(),
-                                    samples: out,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
+                        if let Some(chunk) = source.resampler.pop_chunk() {
+                            chunks.push(chunk);
                         }
+                    }
+                    let mut samples = Vec::with_capacity(CHUNK_FRAMES * 4);
+                    for frame in 0..CHUNK_FRAMES {
+                        let mut l = 0.0f32;
+                        let mut r = 0.0f32;
+                        for chunk in &chunks {
+                            l += chunk[frame][0];
+                            r += chunk[frame][1];
+                        }
+                        for value in [l, r] {
+                            samples.extend_from_slice(
+                                &((value.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes(),
+                            );
+                        }
+                    }
+                    if tx
+                        .send(AudioChunk {
+                            captured_at: Instant::now(),
+                            samples,
+                        })
+                        .is_err()
+                    {
+                        break;
                     }
                 }
 

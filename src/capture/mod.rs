@@ -145,3 +145,47 @@ pub(crate) fn display_size_from_mp4(path: &Path) -> Option<(u32, u32)> {
     }
     None
 }
+
+#[cfg(test)]
+mod recording_audio_tests {
+    #[cfg(windows)]
+    use super::audio::spawn_mixer;
+    #[cfg(not(windows))]
+    use super::audio_unix::spawn_mixer;
+    use super::resampler::{AudioKind, CHUNK_FRAMES};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn disabled_sources_emit_silence_without_opening_devices() {
+        let (tx, rx) = mpsc::channel();
+        let (status_tx, status_rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
+        let mic = Arc::new(AtomicBool::new(false));
+        let system = Arc::new(AtomicBool::new(false));
+        let thread = spawn_mixer(
+            &[AudioKind::Microphone, AudioKind::SystemOutput],
+            tx,
+            status_tx,
+            stop.clone(),
+            paused,
+            mic,
+            system,
+        );
+        let chunk = rx.recv_timeout(Duration::from_secs(3));
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
+        let chunk = chunk.expect("silence even before an audio source is enabled");
+        assert_eq!(chunk.samples.len(), CHUNK_FRAMES * 4);
+        assert!(chunk.samples.iter().all(|sample| *sample == 0));
+        assert!(
+            status_rx.try_recv().is_err(),
+            "disabled devices must not be opened"
+        );
+    }
+}

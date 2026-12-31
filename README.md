@@ -293,7 +293,7 @@ certificado de código, SmartScreen puede mostrar una advertencia la primera vez
 - **Vídeo — barra de control**: se excluye de la captura con
   `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+); en sistemas anteriores o si
   Windows lo rechaza, la barra podría salir en el vídeo cuando se solape.
-- **Vídeo/GIF**: sin audio solo hay pista de vídeo; el GIF es de los primeros
+- **Vídeo/GIF**: con las fuentes apagadas se conserva silencio para poder activarlas durante la grabación; el GIF es de los primeros
   30 s, a 12 fps y máximo 640 px de ancho. Los juegos a pantalla completa
   exclusiva pueden grabarse en negro (misma limitación que en captura fija).
 

@@ -588,7 +588,10 @@ impl RustySnipApp {
             // handler: se finaliza el encoder desde aquí como último recurso.
             rec.recorder.force_finish();
         }
-        if !finished {
+        // Windows WGC force_finish closes its encoder but capture_control.stop
+        // is performed by wait(). Unix signals a worker that reports completion
+        // itself; do not join the worker while it is still stopping.
+        if !finished && !(cfg!(windows) && force) {
             return;
         }
 

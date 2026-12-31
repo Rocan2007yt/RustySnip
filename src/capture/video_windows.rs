@@ -339,7 +339,11 @@ pub struct RegionRecorder {
 impl RegionRecorder {
     /// Arranca la captura en su propio hilo (vía `start_free_threaded`).
     pub fn start(request: RegionRequest) -> Result<Self, String> {
-        if let Some(dir) = request.output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(dir) = request
+            .output_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("no se pudo crear la carpeta de grabaciones: {e}"))?;
         }
@@ -373,27 +377,17 @@ impl RegionRecorder {
         let (status_tx, status_rx) = mpsc::channel::<String>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<RecordCommand>();
 
-        let mut kinds: Vec<AudioKind> = Vec::new();
-        if request.settings.microphone {
-            kinds.push(AudioKind::Microphone);
-        }
-        if request.settings.system_audio {
-            kinds.push(AudioKind::SystemOutput);
-        }
-        let audio_join = if kinds.is_empty() {
-            drop(audio_tx);
-            None
-        } else {
-            Some(spawn_mixer(
-                &kinds,
-                audio_tx,
-                status_tx,
-                Arc::clone(&audio_stop),
-                Arc::clone(&paused),
-                Arc::clone(&mic_enabled),
-                Arc::clone(&system_enabled),
-            ))
-        };
+        // Mantener el mezclador disponible incluso cuando ambas fuentes empiezan
+        // apagadas. Cada fuente se abre únicamente tras activar su interruptor.
+        let audio_join = Some(spawn_mixer(
+            &[AudioKind::Microphone, AudioKind::SystemOutput],
+            audio_tx,
+            status_tx,
+            Arc::clone(&audio_stop),
+            Arc::clone(&paused),
+            Arc::clone(&mic_enabled),
+            Arc::clone(&system_enabled),
+        ));
 
         let flags = RecordFlags {
             path: request.output_path.clone(),
@@ -424,8 +418,16 @@ impl RegionRecorder {
             flags,
         );
 
-        let control = RegionHandler::start_free_threaded(settings)
-            .map_err(|e| format!("no se pudo iniciar la grabación: {e}"))?;
+        let control = match RegionHandler::start_free_threaded(settings) {
+            Ok(control) => control,
+            Err(e) => {
+                audio_stop.store(true, Ordering::Relaxed);
+                if let Some(join) = audio_join {
+                    let _ = join.join();
+                }
+                return Err(format!("no se pudo iniciar la grabación: {e}"));
+            }
+        };
 
         Ok(Self {
             control: Some(control),

@@ -90,7 +90,11 @@ pub struct RegionRecorder {
 
 impl RegionRecorder {
     pub fn start(request: RegionRequest) -> Result<Self, String> {
-        if let Some(dir) = request.output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(dir) = request
+            .output_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("no se pudo crear la carpeta de grabaciones: {e}"))?;
         }
@@ -123,27 +127,17 @@ impl RegionRecorder {
         let (status_tx, status_rx) = mpsc::channel::<String>();
         let (cmd_tx, cmd_rx) = mpsc::channel::<RecordCommand>();
 
-        let mut kinds: Vec<AudioKind> = Vec::new();
-        if request.settings.microphone {
-            kinds.push(AudioKind::Microphone);
-        }
-        if request.settings.system_audio {
-            kinds.push(AudioKind::SystemOutput);
-        }
-        let audio_join = if kinds.is_empty() {
-            drop(audio_tx);
-            None
-        } else {
-            Some(spawn_mixer(
-                &kinds,
-                audio_tx,
-                status_tx,
-                Arc::clone(&audio_stop),
-                Arc::clone(&paused),
-                Arc::clone(&mic_enabled),
-                Arc::clone(&system_enabled),
-            ))
-        };
+        // Mantener el mezclador disponible incluso cuando ambas fuentes empiezan
+        // apagadas. Cada fuente se abre únicamente tras activar su interruptor.
+        let audio_join = Some(spawn_mixer(
+            &[AudioKind::Microphone, AudioKind::SystemOutput],
+            audio_tx,
+            status_tx,
+            Arc::clone(&audio_stop),
+            Arc::clone(&paused),
+            Arc::clone(&mic_enabled),
+            Arc::clone(&system_enabled),
+        ));
 
         let job = RecordJob {
             rect: even_rect,
@@ -159,10 +153,19 @@ impl RegionRecorder {
             force_stop: Arc::clone(&force_stop),
             done: Arc::clone(&done),
         };
-        let thread = std::thread::Builder::new()
+        let thread = match std::thread::Builder::new()
             .name("rustysnip-record".to_string())
             .spawn(move || job.run())
-            .map_err(|e| format!("no se pudo lanzar la grabación: {e}"))?;
+        {
+            Ok(thread) => thread,
+            Err(e) => {
+                audio_stop.store(true, Ordering::Relaxed);
+                if let Some(join) = audio_join {
+                    let _ = join.join();
+                }
+                return Err(format!("no se pudo lanzar la grabación: {e}"));
+            }
+        };
 
         Ok(Self {
             thread: Some(thread),
@@ -319,7 +322,6 @@ impl RecordJob {
         // el timescale del track; con 1/15360 los pts rescalados coinciden.
         vstream.set_time_base((1, 15360));
 
-
         // --- Audio (AAC nativo, siempre creada: permite toggles en caliente) ---
         let aac_codec = ffmpeg::encoder::find_by_name("aac")
             .ok_or_else(|| "sin encoder AAC en ffmpeg".to_string())?;
@@ -348,14 +350,17 @@ impl RecordJob {
         astream.set_parameters(&aenc);
         astream.set_time_base((1, 48_000));
 
-
         output
             .write_header()
             .map_err(|e| format!("cabecera MP4: {e}"))?;
-        let video_time_base = output.stream(video_index)
-            .ok_or("stream de vídeo ausente")?.time_base();
-        let audio_time_base = output.stream(audio_index)
-            .ok_or("stream de audio ausente")?.time_base();
+        let video_time_base = output
+            .stream(video_index)
+            .ok_or("stream de vídeo ausente")?
+            .time_base();
+        let audio_time_base = output
+            .stream(audio_index)
+            .ok_or("stream de audio ausente")?
+            .time_base();
         let audio_frame_size = aenc.frame_size() as usize;
         if audio_frame_size == 0 {
             return Err("tamaño de frame AAC inválido".to_string());
@@ -512,8 +517,15 @@ impl RecordJob {
             // hasta el cierre del encoder.
             while audio_pending.len() >= audio_frame_size * 4 {
                 let bytes: Vec<u8> = audio_pending.drain(..audio_frame_size * 4).collect();
-                encode_audio(&mut aenc, &mut output, &mut packet, audio_index,
-                    audio_time_base, &bytes, audio_samples_sent)?;
+                encode_audio(
+                    &mut aenc,
+                    &mut output,
+                    &mut packet,
+                    audio_index,
+                    audio_time_base,
+                    &bytes,
+                    audio_samples_sent,
+                )?;
                 audio_samples_sent += audio_frame_size as u64;
             }
 
@@ -542,27 +554,40 @@ impl RecordJob {
             // Rellenar el último frame; evita perder los últimos samples.
             audio_pending.resize(audio_frame_size * 4, 0);
             let bytes: Vec<u8> = audio_pending.drain(..).collect();
-            encode_audio(&mut aenc, &mut output, &mut packet, audio_index,
-                audio_time_base, &bytes, audio_samples_sent)?;
+            encode_audio(
+                &mut aenc,
+                &mut output,
+                &mut packet,
+                audio_index,
+                audio_time_base,
+                &bytes,
+                audio_samples_sent,
+            )?;
         }
         // Flush de ambos encoders y trailer del contenedor.
-        venc.send_eof().map_err(|e| format!("finalizando encoder de vídeo: {e}"))?;
+        venc.send_eof()
+            .map_err(|e| format!("finalizando encoder de vídeo: {e}"))?;
         while venc.receive_packet(&mut packet).is_ok() {
             packet.set_stream(video_index);
             if packet.dts().is_none() {
                 packet.set_dts(packet.pts());
             }
             packet.rescale_ts((1, fps as i32), video_time_base);
-            packet.write_interleaved(&mut output).map_err(|e| format!("finalizando paquetes: {e}"))?;
+            packet
+                .write_interleaved(&mut output)
+                .map_err(|e| format!("finalizando paquetes: {e}"))?;
         }
-        aenc.send_eof().map_err(|e| format!("finalizando encoder de audio: {e}"))?;
+        aenc.send_eof()
+            .map_err(|e| format!("finalizando encoder de audio: {e}"))?;
         while aenc.receive_packet(&mut packet).is_ok() {
             packet.set_stream(audio_index);
             if packet.dts().is_none() {
                 packet.set_dts(packet.pts());
             }
             packet.rescale_ts((1, 48_000), audio_time_base);
-            packet.write_interleaved(&mut output).map_err(|e| format!("finalizando paquetes: {e}"))?;
+            packet
+                .write_interleaved(&mut output)
+                .map_err(|e| format!("finalizando paquetes: {e}"))?;
         }
         output
             .write_trailer()
@@ -596,14 +621,18 @@ fn encode_audio(
         }
     }
     aframe.set_pts(Some(pts as i64));
-    encoder.send_frame(&aframe).map_err(|e| format!("encoder de audio: {e}"))?;
+    encoder
+        .send_frame(&aframe)
+        .map_err(|e| format!("encoder de audio: {e}"))?;
     while encoder.receive_packet(packet).is_ok() {
         packet.set_stream(stream_index);
         if packet.dts().is_none() {
             packet.set_dts(packet.pts());
         }
         packet.rescale_ts((1, 48_000), time_base);
-        packet.write_interleaved(output).map_err(|e| format!("escribiendo audio: {e}"))?;
+        packet
+            .write_interleaved(output)
+            .map_err(|e| format!("escribiendo audio: {e}"))?;
     }
     Ok(())
 }

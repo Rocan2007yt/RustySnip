@@ -102,6 +102,31 @@ fn synthetic_capture_ocr_record_gif() {
     }
     recorder.wait().expect("valid MP4");
     assert!(output.metadata().unwrap().len() > 0);
+    {
+        let mut movie = ffmpeg_next::format::input(&output).unwrap();
+        let stream = movie
+            .streams()
+            .best(ffmpeg_next::media::Type::Audio)
+            .expect("AAC track");
+        let index = stream.index();
+        let mut decoder =
+            ffmpeg_next::codec::context::Context::from_parameters(stream.parameters())
+                .unwrap()
+                .decoder()
+                .audio()
+                .unwrap();
+        let mut decoded_samples = 0usize;
+        for (stream, packet) in movie.packets() {
+            if stream.index() == index {
+                decoder.send_packet(&packet).unwrap();
+                let mut frame = ffmpeg_next::frame::Audio::empty();
+                while decoder.receive_frame(&mut frame).is_ok() {
+                    decoded_samples += frame.samples();
+                }
+            }
+        }
+        assert!(decoded_samples >= 48_000, "expected decodable AAC stream");
+    }
     let gif = dir.join("synthetic.gif");
     rustysnip::capture::gif::export_gif(&output, &gif).expect("real GIF export of recorded clip");
     use image::AnimationDecoder;
