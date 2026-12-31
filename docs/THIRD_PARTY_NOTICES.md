@@ -2,8 +2,10 @@
 
 RustySnip's own source is distributed under the MIT license (see LICENSE).
 Dependencies and packaged binaries have their own licensing obligations.
-The Linux/macOS combined binaries are conveyed under GPLv3-or-later;
-Windows does not link the Unix FFmpeg build. See DISTRIBUTION_NOTICE.md
+The combined Linux binaries are conveyed under GPL-3.0-only (required
+by the actual libayatana-indicator tray closure); combined macOS binaries
+are conveyed under GPL-3.0-or-later. FFmpeg's individual effective license is
+GPLv3-or-later on both. Windows does not link the Unix FFmpeg build. See DISTRIBUTION_NOTICE.md
 for source access, platform scope and preservation of the MIT source licence.
 This notice is an inventory aid, not a declaration that all
 distribution requirements are fulfilled.
@@ -31,6 +33,12 @@ distribution requirements are fulfilled.
   components, including libx264 where enabled, change the terms applicable
   to a combined executable. See https://ffmpeg.org/legal.html and
   https://ffmpeg.org/doxygen/trunk/md_LICENSE.html .
+- **Ayatana indicator libraries** (Linux): libayatana-indicator contains
+  compiled GPL-3.0-only source files, including indicator-ng.c and
+  indicator-object.c. The combined Linux distribution therefore selects
+  GPLv3 only; this does not remove any later-version permission in FFmpeg's
+  own upstream source license. See the exact Ubuntu native dependency
+  provenance/source archive and https://github.com/AyatanaIndicators/libayatana-indicator .
 - **Tesseract OCR** and its language models (macOS, Linux): Apache-2.0
   licensing; see https://tesseract-ocr.github.io/tessdoc/Installation.html
   and https://github.com/tesseract-ocr/tessdata_fast/blob/4.1.0/LICENSE .

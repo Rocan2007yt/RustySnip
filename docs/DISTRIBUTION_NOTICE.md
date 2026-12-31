@@ -4,12 +4,24 @@ The original RustySnip application source remains licensed under the MIT
 License (see LICENSE, copyright 2026 RustySnip contributors). Third-party
 components retain their own copyright and licensing terms.
 
-## Linux and macOS binaries
+## Linux binaries
 
-The combined RustySnip executable linking FFmpeg and x264 is distributed
-under the GNU General Public License, version 3 or (at your option) any
-later version. This is the license of the combined Unix binary distribution,
-not a change to the original MIT-licensed source files.
+The combined Linux application and linked runtime are distributed under the
+GNU General Public License, version 3 (GPL-3.0-only). The native Linux tray
+closure intentionally includes libayatana-indicator, whose compiled library
+sources grant GPL version 3 only. Accordingly the combined Linux release
+does not purport to grant any additional later-version permission for that
+library's code. FFmpeg and x264 retain their own upstream later-version
+permissions; RustySnip's separately identified original source remains MIT.
+
+## macOS binaries
+
+The combined macOS application linking FFmpeg and x264 is distributed under
+the GNU General Public License, version 3 or (at your option) any later
+version (GPL-3.0-or-later). This does not change the original MIT-licensed
+source files or the licenses of individual third-party components.
+
+## Corresponding source for Linux and macOS
 
 The pinned FFmpeg 9.1 shared libraries are built with `--enable-gpl
 --enable-version3 --enable-libx264 --disable-autodetect` and the minimal
@@ -17,6 +29,8 @@ H.264/AAC/MP4 configuration. The actual effective FFmpeg configuration and
 license, x264 exact source revision and full GPL license texts are included
 in the media-provenance directory alongside the third-party notices.
 No libzvbi, x265 or nonfree codec is enabled in the pinned media build.
+The effective FFmpeg library license is GPLv3-or-later on both platforms;
+this does not override the GPLv3-only Linux tray component.
 See https://ffmpeg.org/legal.html and https://www.gnu.org/licenses/gpl-3.0.html.
 
 For the official v0.3.1 release, the corresponding source of the

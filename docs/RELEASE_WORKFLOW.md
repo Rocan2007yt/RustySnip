@@ -69,14 +69,15 @@ deleted by the new uninstaller.
    including the real effective FFmpeg licence and the exact corresponding
    source assets required by the linked components. Use auxiliary source
    archives and license/notice files separate from the six installers.
-   The owner has selected GPLv3-or-later distribution for the combined Unix
-   binaries with corresponding source, preserving the original MIT source
-   licence. The platform-specific notice is in DISTRIBUTION_NOTICE.md.
+   The owner selected GPL-3.0-only distribution for the combined Linux
+   binaries (preserving the GPLv3-only tray library) and GPL-3.0-or-later
+   distribution for combined macOS binaries, with corresponding source and
+   the original MIT source licence preserved. The platform-specific notice is in DISTRIBUTION_NOTICE.md.
    Do not relabel GPL-linked binaries as MIT-only or silently alter the
    RustySnip source licence.
 3. Verify that the remaining source/licence and release gates are cleared
    and that the owner's explicit approval covers the release and applicable
-   terms or limitations. The GPLv3+ choice does not itself settle third-party
+   terms or limitations. The platform-specific GPL choice does not itself settle third-party
    rights or source completeness. Free unsigned/ad-hoc builds do not
    imply paid code-signing or notarization.
 4. Only then merge/tag the exact tested commit and attach the verified
@@ -110,8 +111,9 @@ directory without mutating GitHub.
    the source/licence review, not a way to label an incomplete audit as
    complete. The manifest must include release version, source commit, run
    ID, component source/license inventory, checksum+size for each source
-   archive and review state (approved, unresolved empty, combined Unix
-   GPL-3.0-or-later, original application source MIT). The source access
+   archive and review state (approved, unresolved empty, combined Linux
+   GPL-3.0-only, combined macOS GPL-3.0-or-later, original application
+   source MIT). The source access
    links inside the package notice must identify those exact assets.
 3. Run the staging helper, with the approved full SHA and run ID:
 

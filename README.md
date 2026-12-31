@@ -336,9 +336,10 @@ La *social preview* no se puede subir por commit: hay que hacerlo a mano en
 ## Licencia
 
 El código fuente original de RustySnip conserva la [licencia MIT](LICENSE).
-Los binarios combinados de Linux y macOS enlazan FFmpeg con x264 y se
-distribuyen bajo GPLv3 o posterior, conservando las licencias individuales
-de terceros. Windows usa las API multimedia/OCR del sistema y no enlaza
+Los binarios combinados de Linux y macOS enlazan FFmpeg con x264.
+La distribución combinada de Linux es GPLv3 (solo versión 3, por la
+biblioteca de bandeja libayatana-indicator); la de macOS es GPLv3 o posterior.
+Se conservan las licencias individuales de terceros. Windows usa las API multimedia/OCR del sistema y no enlaza
 esta compilación Unix de FFmpeg. Consulta
 [el aviso de distribución](docs/DISTRIBUTION_NOTICE.md) y las fuentes de la
 [release v0.3.1](https://github.com/Rocan2007yt/RustySnip/releases/tag/v0.3.1).

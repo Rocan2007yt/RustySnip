@@ -6,6 +6,7 @@ named by numeric artifact id. Source review is a separate required gate.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -118,7 +119,7 @@ need(source_manifest["source_commit"] == args.commit and source_manifest["valida
 components = source_manifest["components"]
 need(isinstance(components, list) and bool(components), "component source inventory missing")
 review = source_manifest["review"]
-need(review["status"] == "approved" and review["unresolved"] == [] and review["unix_combined_license"] == "GPL-3.0-or-later" and review["application_source_license"] == "MIT", "source/licence gate not cleared")
+need(review["status"] == "approved" and review["unresolved"] == [] and review["linux_combined_license"] == "GPL-3.0-only" and review["macos_combined_license"] == "GPL-3.0-or-later" and review["application_source_license"] == "MIT", "source/licence gate not cleared")
 required_sources = {
     f"{prefix}-source.tar.gz",
     f"{prefix}-rust-sources.tar.gz",
@@ -162,7 +163,13 @@ try:
         manifest["installers"].append({"name": filename, "sha256": sha256(dest), "size": dest.stat().st_size, "artifact_id": artifact["id"], "job": job, "validation": "success"})
     for name in sorted(required_sources | {source_manifest_name}):
         dest = args.output / name
-        shutil.copyfile(args.source_assets / name, dest)
+        # Staged sources can be large. Link already verified immutable
+        # files on the same filesystem; copy only when linking is unavailable.
+        # The resulting stage is re-hashed before publication, never modified.
+        try:
+            os.link(args.source_assets / name, dest)
+        except OSError:
+            shutil.copyfile(args.source_assets / name, dest)
         manifest["supplemental_source_assets"].append({"name": name, "sha256": sha256(dest), "size": dest.stat().st_size})
     shutil.copyfile(notice_path, args.output / "DISTRIBUTION_NOTICE.md")
     manifest_path = args.output / "release-manifest.json"

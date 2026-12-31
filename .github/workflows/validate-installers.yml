@@ -248,6 +248,8 @@ jobs:
           bash scripts/verify-linux-media-closure.sh /usr/bin/rustysnip /usr/lib/rustysnip
           python3 scripts/verify-media-libs.py /usr/lib/rustysnip
           cmp docs/DISTRIBUTION_NOTICE.md /usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md
+          grep -Fq 'GPL-3.0-only' /usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md
+          grep -Fq 'GPL-3.0-or-later' /usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md
           test -s /usr/share/doc/rustysnip/media-provenance/FFMPEG-COPYING.GPLv3.txt
           bash scripts/smoke-linux.sh /usr/bin/rustysnip
       - uses: actions/upload-artifact@v4
@@ -313,6 +315,7 @@ jobs:
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
           appdir="$RUNNER_TEMP/squashfs-root"
           cmp docs/DISTRIBUTION_NOTICE.md "$appdir/usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md"
+          grep -Fq 'GPL-3.0-only' "$appdir/usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md"
           test -s "$appdir/usr/share/doc/rustysnip/media-provenance/FFMPEG-COPYING.GPLv3.txt"
           for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libayatana-appindicator3.so.1; do
             test -e "$appdir/usr/lib/$lib"

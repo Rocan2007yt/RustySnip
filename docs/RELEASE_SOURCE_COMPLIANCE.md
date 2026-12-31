@@ -1,8 +1,9 @@
 # Release-source inventory and preparation
 
 The RustySnip source remains under its existing MIT license. The owner
-selected GPLv3-or-later distribution of the combined Linux/macOS binaries
-with corresponding source. Nothing here relicenses original source code or
+selected GPL-3.0-only distribution of the combined Linux binaries and
+GPL-3.0-or-later distribution of the combined macOS binaries, with
+corresponding source and all app functionality preserved. Nothing here relicenses original source code or
 certifies that a distribution is compliant. See DISTRIBUTION_NOTICE.md.
 Official Linux/macOS binaries link FFmpeg. **Do not publish the new binaries
 until license review, corresponding-source availability and owner approval
@@ -32,7 +33,7 @@ A GPLv3-compatible route is preferred for evaluation because Tesseract and
 its data are Apache-2.0, compatible with GPLv3 but not GPLv2 according to the
 [Apache Foundation](https://www.apache.org/licenses/GPL-compatibility.html).
 Do not assume all transitive libraries are GPLv3-compatible; check for
-GPL-2.0-only terms and incompatible licenses. The selected combined-binary license is GPLv3-or-later; actual distribution still requires completed review and corresponding source.
+GPL-2.0-only terms and incompatible licenses. The selected combined-binary license is GPL-3.0-only on Linux and GPL-3.0-or-later on macOS; actual distribution still requires completed review and corresponding source.
 Full relevant license texts, copyright notices and corresponding source
 must be available before distribution. See [GNU GPLv3, sections 1, 5 and 6](https://www.gnu.org/licenses/gpl-3.0.html).
 
@@ -220,3 +221,21 @@ authenticated candidate. Preserve the final exact source package versions
 and signed source archive hashes in the release source material. This
 addresses the identified stale packages; it is not a blanket claim that
 no vulnerabilities remain.
+
+
+## Linux tray closure licence scope
+
+Validation #7's extracted Linux AppImage contains libayatana-indicator3-7
+0.9.4-1build1, required by the GTK tray library. Its exact Debian copyright
+metadata and source archive identify compiled source files
+`src/indicator-ng.c` and `src/indicator-object.c` under GPL version 3 only.
+The archived Ubuntu source package was independently verified against the
+signed Ubuntu snapshot's SHA256 source index.
+
+The owner chose to preserve the existing tray and other features. The
+combined Linux distribution is therefore GPL-3.0-only, which is compatible
+with GPLv3-or-later FFmpeg and x264 GPLv2-or-later. The combined macOS
+distribution remains GPL-3.0-or-later; the separately licensed original
+application source remains MIT. Do not relabel GPL-3.0-only component code
+as granting later-version permissions. Preserve the exact platform-native
+licenses, copyright and corresponding-source materials.
