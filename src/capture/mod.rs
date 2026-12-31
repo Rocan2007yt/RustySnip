@@ -66,7 +66,7 @@ pub(crate) fn display_size_from_mp4(path: &Path) -> Option<(u32, u32)> {
     use std::io::{Read, Seek, SeekFrom};
 
     fn read_box_header(file: &mut File, start: u64, end: u64) -> Option<(String, u64, u64)> {
-        if start + 8 > end {
+        if start.checked_add(8)? > end {
             return None;
         }
         file.seek(SeekFrom::Start(start)).ok()?;
@@ -86,7 +86,12 @@ pub(crate) fn display_size_from_mp4(path: &Path) -> Option<(u32, u32)> {
         if size < header {
             return None;
         }
-        Some((typ, start + header, (start + size).min(end)))
+        let box_end = start.checked_add(size)?;
+        let content = start.checked_add(header)?;
+        if box_end > end || content > box_end {
+            return None;
+        }
+        Some((typ, content, box_end))
     }
 
     let mut file = File::open(path).ok()?;
@@ -187,5 +192,22 @@ mod recording_audio_tests {
             status_rx.try_recv().is_err(),
             "disabled devices must not be opened"
         );
+    }
+}
+
+#[cfg(test)]
+mod mp4_parser_tests {
+    use super::display_size_from_mp4;
+    #[test]
+    fn extended_box_size_cannot_overflow() {
+        let path =
+            std::env::temp_dir().join(format!("rustysnip-box-{}-invalid.mp4", std::process::id()));
+        let mut bytes = vec![
+            0, 0, 0, 8, b'f', b't', b'y', b'p', 0, 0, 0, 1, b'm', b'o', b'o', b'v',
+        ];
+        bytes.extend_from_slice(&u64::MAX.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(display_size_from_mp4(&path), None);
+        let _ = std::fs::remove_file(path);
     }
 }

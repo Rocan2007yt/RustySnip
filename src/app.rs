@@ -158,6 +158,7 @@ pub struct RustySnipApp {
     pending_ocr_after_capture: bool,
     ocr_rx: Option<mpsc::Receiver<Result<OcrResultData, OcrError>>>,
     ocr_result: Option<OcrResultData>,
+    ocr_revision: Option<u64>,
     ocr_panel_open: bool,
     ocr_selected: HashSet<(usize, usize)>,
     recent_history: RecentHistoryFile,
@@ -288,6 +289,7 @@ impl RustySnipApp {
             pending_ocr_after_capture: false,
             ocr_rx: None,
             ocr_result: None,
+            ocr_revision: None,
             ocr_panel_open: false,
             ocr_selected: HashSet::new(),
             recent_history: RecentHistoryFile::load(),
@@ -367,10 +369,19 @@ impl RustySnipApp {
                 return;
             }
         };
-        let windows = list_windows().unwrap_or_else(|e| {
-            tracing::warn!("no se pudieron enumerar las ventanas: {e}");
-            Vec::new()
-        });
+        let windows = match std::panic::catch_unwind(list_windows) {
+            Ok(Ok(windows)) => windows,
+            Ok(Err(e)) => {
+                tracing::warn!("no se pudieron enumerar las ventanas: {e}");
+                Vec::new()
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "la enumeración de ventanas falló; siguen disponibles los otros modos"
+                );
+                Vec::new()
+            }
+        };
         let (virtual_image, virtual_origin) = compose_virtual(&monitors);
 
         let mut textures = Vec::with_capacity(monitors.len());
@@ -478,7 +489,20 @@ impl RustySnipApp {
 
     /// Lanza el reconocimiento en un hilo trabajador (el resultado llega
     /// por `ocr_rx` y lo recoge `poll_ocr` en `logic()`).
+    fn invalidate_stale_ocr(&mut self) {
+        if self.ocr_revision.is_some()
+            && self.ocr_revision != self.editor.as_ref().map(EditorState::revision)
+        {
+            self.ocr_result = None;
+            self.ocr_rx = None;
+            self.ocr_selected.clear();
+            self.ocr_revision = None;
+            self.ocr_panel_open = false;
+        }
+    }
+
     fn start_ocr_job(&mut self, image: RgbaImage) {
+        self.ocr_revision = self.editor.as_ref().map(EditorState::revision);
         let (tx, rx) = mpsc::channel();
         self.ocr_rx = Some(rx);
         let spawned = std::thread::Builder::new()
@@ -493,6 +517,7 @@ impl RustySnipApp {
     }
 
     fn poll_ocr(&mut self) {
+        self.invalidate_stale_ocr();
         let Some(rx) = &self.ocr_rx else {
             return;
         };
@@ -1026,7 +1051,11 @@ impl eframe::App for RustySnipApp {
                         rec.stop_requested_at.get_or_insert_with(Instant::now);
                     }
                 }
-                AppState::PreviewVideo => self.close_preview(&ctx),
+                AppState::PreviewVideo => {
+                    if self.preview_gif_rx.is_none() {
+                        self.close_preview(&ctx);
+                    }
+                }
                 _ => {
                     if matches!(self.state, AppState::Countdown { .. }) {
                         self.pending_ocr_after_capture = false;
@@ -1227,7 +1256,7 @@ impl RustySnipApp {
                         .add_filter("MP4", &["mp4"])
                         .save_file()
                     {
-                        match std::fs::copy(&path, &dest) {
+                        match crate::storage::copy_media_as(&path, &dest) {
                             Ok(_) => {
                                 self.preview_status = format!(
                                     "{}: {}",
@@ -1276,7 +1305,13 @@ impl RustySnipApp {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.button(texts.preview_discard).clicked() {
+                if ui
+                    .add_enabled(
+                        self.preview_gif_rx.is_none(),
+                        egui::Button::new(texts.preview_discard),
+                    )
+                    .clicked()
+                {
                     let _ = std::fs::remove_file(&path);
                     let _ = std::fs::remove_file(path.with_extension("thumb.png"));
                     if let Some(gif) = &self.preview_gif_path {
@@ -1285,7 +1320,13 @@ impl RustySnipApp {
                     self.close_preview(&ctx);
                     return;
                 }
-                if ui.button(texts.preview_close).clicked() {
+                if ui
+                    .add_enabled(
+                        self.preview_gif_rx.is_none(),
+                        egui::Button::new(texts.preview_close),
+                    )
+                    .clicked()
+                {
                     self.close_preview(&ctx);
                 }
             });
@@ -2312,6 +2353,7 @@ impl RustySnipApp {
     }
 
     fn handle_editor_action(&mut self, ctx: &egui::Context, action: EditorAction) {
+        self.invalidate_stale_ocr();
         match action {
             EditorAction::None => {}
             EditorAction::Close => self.close_editor(ctx),

@@ -60,10 +60,15 @@ pub fn capture_all_monitors() -> Result<Vec<MonitorCapture>, CaptureError> {
     }));
     match result {
         Ok(inner) => inner,
-        Err(_) => Err(CaptureError::Backend(
-            "la captura de pantalla no es compatible con este servidor gráfico \
-             (Wayland) en esta versión; prueba en una sesión X11/XWayland"
-                .to_string(),
-        )),
+        Err(_) => {
+            let message = if cfg!(target_os = "linux") {
+                "la captura no es compatible con este servidor gráfico; prueba una sesión X11"
+            } else if cfg!(target_os = "macos") {
+                "falló la captura de pantalla; comprueba el permiso de Grabación de pantalla en Ajustes del Sistema"
+            } else {
+                "falló el backend de captura; comprueba que la sesión de escritorio esté activa"
+            };
+            Err(CaptureError::Backend(message.to_string()))
+        }
     }
 }

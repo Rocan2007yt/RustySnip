@@ -60,7 +60,7 @@ fn unique_path_with_ext(dir: &Path, now: DateTimeParts, ext: &str) -> PathBuf {
     );
     let mut candidate = dir.join(format!("{stem}.{ext}"));
     let mut suffix = 2u32;
-    while candidate.exists() {
+    while std::fs::symlink_metadata(&candidate).is_ok() {
         candidate = dir.join(format!("{stem}_{suffix}.{ext}"));
         suffix = suffix.saturating_add(1);
     }
@@ -93,14 +93,19 @@ pub fn save_png(
         .map_err(|e| StorageError::CreateDir(dir.to_path_buf(), e.to_string()))?;
     loop {
         let path = unique_png_path(dir, now);
-        let file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(StorageError::Write(path, e.to_string())),
         };
         let mut writer = std::io::BufWriter::new(file);
         use std::io::Write;
-        let result = image.write_to(&mut writer, image::ImageFormat::Png)
+        let result = image
+            .write_to(&mut writer, image::ImageFormat::Png)
             .map_err(|e| e.to_string())
             .and_then(|_| writer.flush().map_err(|e| e.to_string()));
         drop(writer);
@@ -110,6 +115,51 @@ pub fn save_png(
         }
         return Ok(path);
     }
+}
+
+/// Escribe en un temporal del mismo directorio y reemplaza al finalizar.
+/// La versión anterior queda intacta si el proceso falla a mitad de escritura.
+fn atomic_replace(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (temporary, mut file) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), n));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = write(&mut file).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| std::fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    atomic_replace(path, |file| file.write_all(bytes))
+}
+
+/// Guardar una copia sin truncar el original, incluso cuando el usuario
+/// escoge la misma ruta u otro enlace al mismo archivo.
+pub fn copy_media_as(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut input = std::fs::File::open(source)?;
+    atomic_replace(dest, move |file| {
+        std::io::copy(&mut input, file).map(|_| ())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +206,7 @@ impl RecentHistoryFile {
         let dir = Config::config_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(Self::history_path(), text).map_err(|e| e.to_string())
+        write_atomic(&Self::history_path(), text.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// Añade una entrada al final y recorta a las últimas

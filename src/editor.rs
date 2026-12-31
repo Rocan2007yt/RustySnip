@@ -108,6 +108,7 @@ pub struct EditorState {
     flattened_cache: Option<RgbaImage>,
     texture: Option<TextureHandle>,
     texture_counter: u64,
+    revision: u64,
 }
 
 impl EditorState {
@@ -125,10 +126,16 @@ impl EditorState {
             flattened_cache: None,
             texture: None,
             texture_counter: 0,
+            revision: 0,
         }
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.flattened_cache = None;
         self.texture = None;
     }

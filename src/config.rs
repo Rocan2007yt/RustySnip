@@ -160,7 +160,8 @@ impl Config {
         let text = toml::to_string_pretty(self)
             .or_else(|_| toml::to_string(self))
             .map_err(|e| ConfigError::Save(e.to_string()))?;
-        std::fs::write(Self::config_path(), text).map_err(|e| ConfigError::Save(e.to_string()))
+        crate::storage::write_atomic(&Self::config_path(), text.as_bytes())
+            .map_err(|e| ConfigError::Save(e.to_string()))
     }
 
     /// Sanea valores imposibles (retraso fuera de rango, modo desconocido…).

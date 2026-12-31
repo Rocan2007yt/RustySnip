@@ -92,21 +92,68 @@ fn history_toml_roundtrip() {
 fn parallel_png_saves_never_overwrite() {
     let dir = temp_dir("parallel-save");
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-    let handles: Vec<_> = (0..8u8).map(|id| {
-        let dir = dir.clone();
-        let barrier = barrier.clone();
-        std::thread::spawn(move || {
-            let rgba = image::RgbaImage::from_pixel(32, 32, image::Rgba([id, 2, 3, 255]));
-            barrier.wait();
-            let path = save_png(&image::DynamicImage::ImageRgba8(rgba), &dir, parts()).unwrap();
-            (path, id)
+    let handles: Vec<_> = (0..8u8)
+        .map(|id| {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let rgba = image::RgbaImage::from_pixel(32, 32, image::Rgba([id, 2, 3, 255]));
+                barrier.wait();
+                let path = save_png(&image::DynamicImage::ImageRgba8(rgba), &dir, parts()).unwrap();
+                (path, id)
+            })
         })
-    }).collect();
+        .collect();
     let mut paths = std::collections::HashSet::new();
     for handle in handles {
         let (path, id) = handle.join().unwrap();
         assert!(paths.insert(path.clone()), "duplicate filename");
-        assert_eq!(image::open(path).unwrap().to_rgba8().get_pixel(0, 0).0, [id, 2, 3, 255]);
+        assert_eq!(
+            image::open(path).unwrap().to_rgba8().get_pixel(0, 0).0,
+            [id, 2, 3, 255]
+        );
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_is_not_a_free_filename() {
+    let dir = temp_dir("dangling-symlink");
+    let path = unique_png_path(&dir, parts());
+    std::os::unix::fs::symlink(dir.join("missing-file"), &path).unwrap();
+    let next = unique_png_path(&dir, parts());
+    assert_ne!(path, next);
+    assert!(next.to_string_lossy().ends_with("_2.png"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn save_video_to_same_path_preserves_bytes() {
+    let dir = temp_dir("copy-media");
+    let source = dir.join("video.mp4");
+    let other = dir.join("another.mp4");
+    let data = b"synthetic recording contents";
+    std::fs::write(&source, data).unwrap();
+    rustysnip::storage::copy_media_as(&source, &source).unwrap();
+    assert_eq!(std::fs::read(&source).unwrap(), data);
+    std::fs::write(&other, b"old content").unwrap();
+    rustysnip::storage::copy_media_as(&source, &other).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), data);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn editor_revision_changes_after_crop_and_annotations() {
+    use rustysnip::{annotations::Annotation, editor::EditorState, geometry::PhysicalRect};
+    let mut editor = EditorState::new(image::RgbaImage::new(100, 100));
+    let before = editor.revision();
+    editor.add_annotation(Annotation::Redaction {
+        rect: PhysicalRect::new(10, 10, 20, 20),
+        color: [0, 0, 0, 255],
+    });
+    assert_ne!(before, editor.revision());
+    let annotated = editor.revision();
+    editor.apply_crop(PhysicalRect::new(10, 10, 40, 40));
+    assert_ne!(annotated, editor.revision());
 }
