@@ -10,8 +10,13 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/rustysnip "$APP/Contents/MacOS/rustysnip"
 chmod +x "$APP/Contents/MacOS/rustysnip"
 test "$(lipo -archs "$APP/Contents/MacOS/rustysnip")" = "$EXPECTED_ARCH"
-MIN_OS=$(vtool -show-build "$APP/Contents/MacOS/rustysnip" | awk '/^[[:space:]]*minos / {print $2; exit}')
-test -n "$MIN_OS"
+BUILD_INFO="$(vtool -show-build "$APP/Contents/MacOS/rustysnip")"
+printf '%s\n' "$BUILD_INFO"
+MIN_OS=$(printf '%s\n' "$BUILD_INFO" | awk '$1 == "minos" || $1 == "version" {if (!found) {print $2; found=1}}')
+if ! [[ "$MIN_OS" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+  echo "Unable to determine minimum macOS version: $MIN_OS" >&2
+  exit 1
+fi
 
 # Icono .icns desde los PNG del pack (iconutil solo existe en macOS).
 ICONSET="$(mktemp -d)/rusty-snip.iconset"
@@ -65,13 +70,18 @@ PLIST
 
 # Bundle dynamic libraries and OCR data for clean machines.
 mkdir -p "$APP/Contents/share/tessdata"
-TESSDATA="$(brew --prefix tesseract)/share/tessdata"
-if [ ! -f "$TESSDATA/eng.traineddata" ]; then TESSDATA="$(brew --prefix)/share/tessdata"; fi
+if [ -n "${VALIDATION_TESSDATA:-}" ]; then
+  TESSDATA="$VALIDATION_TESSDATA"
+  test -f "$TESSDATA/spa.traineddata"
+else
+  TESSDATA="$(brew --prefix tesseract)/share/tessdata"
+  if [ ! -f "$TESSDATA/eng.traineddata" ]; then TESSDATA="$(brew --prefix)/share/tessdata"; fi
+fi
 test -f "$TESSDATA/eng.traineddata"
 cp "$TESSDATA"/*.traineddata "$APP/Contents/share/tessdata/"
 dylibbundler -od -b -x "$APP/Contents/MacOS/rustysnip" -d "$APP/Contents/Frameworks/" -p @executable_path/../Frameworks/
 while IFS= read -r -d '' lib; do
-  if otool -L "$lib" | tail -n +2 | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/|/private/|/Users/)'; then
+  if otool -L "$lib" | tail -n +2 | grep -E '^[[:space:]]+(/opt/homebrew/|/opt/local/|/usr/local/|/private/|/Users/)'; then
     echo "Unbundled dependency: $lib" >&2
     exit 1
   fi

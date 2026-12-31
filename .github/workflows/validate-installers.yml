@@ -186,10 +186,46 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Dependencias
+      - name: Dependencias (Apple Silicon)
+        if: matrix.arch == 'arm64'
         run: |
           brew install ffmpeg tesseract pkg-config llvm dylibbundler
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      - name: Dependencias binarias (Intel)
+        if: matrix.arch == 'x64'
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Intel Homebrew no longer provides bottles. Use signed MacPorts packages.
+          PKG="$RUNNER_TEMP/MacPorts-2.12.7-15-Sequoia.pkg"
+          curl --fail --location --retry 3 -o "$PKG" https://distfiles.macports.org/MacPorts/MacPorts-2.12.7-15-Sequoia.pkg
+          printf '%s  %s\n' '87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63' "$PKG" | shasum -a 256 -c -
+          pkgutil --check-signature "$PKG"
+          sudo installer -pkg "$PKG" -target /
+          sudo /opt/local/bin/port -N selfupdate
+          # MacPorts chooses prebuilt, signed archives when available.
+          # Allow a small port to build if a fresh update has no archive yet; bound the step.
+          sudo /opt/local/bin/port -N install ffmpeg tesseract tesseract-eng tesseract-spa pkgconfig dylibbundler
+          echo "/opt/local/bin" >> "$GITHUB_PATH"
+          export PATH="/opt/local/bin:$PATH"
+          export PKG_CONFIG_PATH="/opt/local/lib/pkgconfig:/opt/local/share/pkgconfig"
+          export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
+          printf '%s\n' "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR" "PKG_CONFIG=/opt/local/bin/pkg-config" >> "$GITHUB_ENV"
+          pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample tesseract lept
+          # Reuse preinstalled LLVM 18. Do not build a new toolchain.
+          CLANG_LIB="$(brew --prefix llvm@18)/lib"
+          if ! test -f "$CLANG_LIB/libclang.dylib"; then
+            CLANG_LIB="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          fi
+          test -f "$CLANG_LIB/libclang.dylib"
+          echo "LIBCLANG_PATH=$CLANG_LIB" >> "$GITHUB_ENV"
+          TESSFILE="$(/opt/local/bin/port contents tesseract-eng | awk '/\/eng\.traineddata$/ {print $1}')"
+          test -f "$TESSFILE"
+          TESSDIR="$(dirname "$TESSFILE")"
+          test -f "$TESSDIR/spa.traineddata"
+          echo "VALIDATION_TESSDATA=$TESSDIR" >> "$GITHUB_ENV"
+          /opt/local/bin/port installed ffmpeg tesseract tesseract-eng tesseract-spa pkgconfig dylibbundler
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
         run: cargo test --locked
