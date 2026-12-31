@@ -1,7 +1,7 @@
 ; RustySnip — instalador por usuario (Inno Setup), sin privilegios de administrador.
-; Compilar con: iscc installer\RustySnip.iss
+; HISTÓRICO: no usar en v0.3.1+. El instalador oficial utiliza NSIS.
 ; Requiere antes: powershell -File scripts\package.ps1 (genera dist\staging-setup\)
-; Si Inno Setup no está disponible, usa scripts\install.ps1 (equivalente).
+; Conservado únicamente como referencia de identificación para migración.
 
 #define AppName "RustySnip"
 #ifndef AppVersion

@@ -7,7 +7,7 @@
 - Six desktop installers, no Android.
 
 The version in Cargo.toml must match the RustySnip package in Cargo.lock,
-the Windows application manifest, Inno Setup metadata and the version fallback
+the Windows application manifest, NSIS version metadata and the version fallback
 for the old PowerShell installer. Build outputs derive the version from
 Cargo.toml; macOS CFBundleVersion and Debian package Version must match it.
 Avoid changing any old release or tag.
@@ -21,7 +21,7 @@ on the repair branches or via workflow_dispatch, with read-only repository
 permissions. It never writes a tag or publishes a release. Do not start a
 second workflow on an existing active run.
 
-The final build must pass Windows installer smoke, installed DEB window
+The final build must pass NSIS migration guard, install, upgrade, app startup and uninstall with user data preserved, installed DEB window
 startup, verified AppImage keyboard/tray runtime dependencies and visible
 window, synthetic Linux capture / PNG / clipboard / actual OCR /
 MP4 H.264 + AAC / GIF, and both native macOS DMG builds. Record untested
@@ -41,6 +41,24 @@ CI artifact/archive names may have a `validation` suffix. Only the actual
 tested binaries inside those archives may become the official assets,
 not the temporary Actions ZIP containers. Renaming a verified file must not
 change its contents or SHA-256. Produce a final manifest and SHA256SUMS.
+
+## Windows installer migration
+
+The canonical compiler is NSIS 3.13, from
+https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip
+with SHA-256 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`.
+The installer uses zlib compression and ships the upstream COPYING. No paid
+Inno Setup licence is required. The old Inno installer is historical and
+must not be used by the canonical workflow.
+
+Existing v0.3.0 Inno (or old PowerShell) installations are explicitly
+detected. The new installer refuses silent or interactive replacement;
+the user must close RustySnip, back up any personally stored installation
+folder files, and uninstall the earlier copy via Windows installed apps
+before running v0.3.1. Never execute the previous uninstaller from an
+unverified registry string. Subsequent NSIS upgrades preserve the same
+per-user directory, and settings, screenshots and recordings are not
+deleted by the new uninstaller.
 
 ## Publication gate
 

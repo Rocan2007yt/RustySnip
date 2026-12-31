@@ -27,55 +27,91 @@ jobs:
         run: cargo test --locked
       - name: Build release
         run: cargo build --locked --release
-      - name: Instalar Inno Setup (Chocolatey)
+      - name: Download pinned NSIS 3.13 (free zlib installer)
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
-          $inno = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'
-          $inno | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis-3.13.zip'
+          $sha = 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8'
+          $urls = @(
+            'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip',
+            'https://pilotfiber.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip',
+            'https://deac-ams.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+          )
+          $verified = $false
+          foreach ($url in $urls) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 90
+              if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -eq $sha) {
+                $verified = $true
+                break
+              }
+            } catch { Write-Host "NSIS mirror failed: $url" }
+            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+          }
+          if (-not $verified) { throw 'NSIS archive download/checksum failed' }
+          $dir = Join-Path $env:RUNNER_TEMP 'nsis'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          $makensis = Join-Path $dir 'nsis-3.13\Bin\makensis.exe'
+          $copying = Join-Path $dir 'nsis-3.13\COPYING'
+          if (!(Test-Path $makensis) -or !(Test-Path $copying)) { throw 'NSIS package layout unexpected' }
+          "NSIS_MAKENSIS=$makensis" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "NSIS_COPYING=$copying" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Package (portable + Setup.exe + checksums)
         shell: pwsh
         run: ./scripts/package.ps1 -SkipBuild
-      - name: Smoke install/uninstall del Setup.exe
+      - name: Smoke NSIS migration guard, install, upgrade and uninstall
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $setup = Get-ChildItem dist/RustySnip-*-windows-x64-Setup.exe | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe no encontrado en dist/" }
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           if ($setup.VersionInfo.FileVersion -notlike "$version*") { throw "Setup.exe version incorrecta: $($setup.VersionInfo.FileVersion)" }
-          $innoLog = Join-Path $env:TEMP 'innosetup.log'
-          function Show-InnoLogs {
-              Write-Host "--- Inno log (/LOG): $innoLog ---"
-              if (Test-Path $innoLog) { Get-Content $innoLog -Tail 60 } else { Write-Host "(sin log en $innoLog)" }
-              Write-Host "--- Inno Setup Log por defecto en $env:TEMP ---"
-              $defaultLogs = Get-ChildItem (Join-Path $env:TEMP 'Setup Log *.txt') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
-              foreach ($log in $defaultLogs) {
-                  Write-Host "--- $($log.FullName) ---"
-                  Get-Content $log.FullName -Tail 60
-              }
-              if (-not $defaultLogs) { Write-Host "(sin 'Setup Log *.txt' en $env:TEMP)" }
+          $appdir = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip'
+          $exe = Join-Path $appdir 'rustysnip.exe'
+          $unins = Join-Path $appdir 'Uninstall.exe'
+          $legacy = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A5C21-7E4B-4D2A-9C6E-1A2B3C4D5E6F}_is1'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustySnip'
+          $data = Join-Path $env:APPDATA 'RustySnip'
+          $sentinel = Join-Path $data 'ci-preserve-user-data.txt'
+          if ((Test-Path $legacy) -or (Test-Path $key) -or (Test-Path $appdir)) { throw 'Expected a clean CI runner' }
+          New-Item -ItemType Directory -Force $data | Out-Null
+          'synthetic settings must survive' | Set-Content -LiteralPath $sentinel
+          # Create a simulated prior Inno registration only. The new installer
+          # must refuse migration, never execute a recorded uninstaller.
+          New-Item $legacy -Force | Out-Null
+          New-ItemProperty $legacy -Name UninstallString -Value 'DO NOT EXECUTE CI SENTINEL' | Out-Null
+          try {
+            $blocked = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+            if ($blocked.ExitCode -eq 0) { throw 'Legacy installation was not blocked' }
+            if (Test-Path $exe) { throw 'Migration created a new exe unexpectedly' }
+            if ((Get-ItemProperty $legacy).UninstallString -ne 'DO NOT EXECUTE CI SENTINEL') { throw 'Legacy registration changed' }
+          } finally {
+            Remove-Item -LiteralPath $legacy -Recurse -Force
           }
-          $p = Start-Process -FilePath $setup.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$innoLog`"") -Wait -PassThru
-          Write-Host "Setup exit code: $($p.ExitCode)"
-          Show-InnoLogs
-          if ($p.ExitCode -ne 0) { throw "Setup.exe falló con exit code $($p.ExitCode)" }
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip\rustysnip.exe'
-          if (-not (Test-Path $exe)) { throw "smoke: el exe no quedó instalado" }
-          if ((Get-Item $exe).VersionInfo.FileVersion -notlike "$version*") { throw "smoke: version del exe instalada incorrecta" }
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "NSIS install exit $($p.ExitCode)" }
+          if (!(Test-Path $exe) -or !(Test-Path $unins)) { throw 'NSIS installation incomplete' }
+          if (!(Test-Path (Join-Path $appdir 'NSIS-COPYING.txt'))) { throw 'Installer licence missing' }
+          if ((Get-Item $exe).VersionInfo.FileVersion -notlike "$version*") { throw 'Installed binary version differs' }
+          $installed = Get-ItemProperty $key
+          if ($installed.DisplayVersion -ne $version -or $installed.Installer -ne 'NSIS') { throw 'Uninstall registry metadata incorrect' }
           $p = Start-Process $exe -PassThru
           Start-Sleep -Seconds 4
-          if ($p.HasExited) { throw "smoke: la app murió al arrancar" }
+          if ($p.HasExited) { throw 'App exited during startup' }
           Stop-Process -Id $p.Id -Force
-          $unins = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip\unins000.exe'
-          $u = Start-Process -FilePath $unins -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-') -Wait -PassThru
-          Write-Host "Uninstall exit code: $($u.ExitCode)"
-          Show-InnoLogs
-          if ($u.ExitCode -ne 0) { throw "unins000.exe falló con exit code $($u.ExitCode)" }
-          $deadline = (Get-Date).AddSeconds(15)
-          while ((Test-Path $exe) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
-          if (Test-Path $exe) { throw "smoke: uninstall no eliminó el exe" }
-          Write-Host "Setup.exe smoke OK"
+          # Upgrading the same NSIS installation retains the user data.
+          $upgrade = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($upgrade.ExitCode -ne 0) { throw "NSIS upgrade exit $($upgrade.ExitCode)" }
+          if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'synthetic settings must survive') { throw 'Upgrade lost user data' }
+          $u = Start-Process $unins -ArgumentList '/S' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "NSIS uninstall exit $($u.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(30)
+          while (((Test-Path $exe) -or (Test-Path $key)) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
+          if ((Test-Path $exe) -or (Test-Path $key)) { throw 'NSIS uninstall left application/registration' }
+          if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'synthetic settings must survive') { throw 'Uninstall lost user data' }
+          Remove-Item -LiteralPath $sentinel -Force
+          Write-Host 'NSIS migration guard, install, upgrade and uninstall OK; user data preserved'
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64-zip-validation

@@ -18,6 +18,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Script histórico: el instalador oficial es NSIS. No sobrescribir una
+# instalación gestionada por otro instalador.
+$legacyInno = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3A5C21-7E4B-4D2A-9C6E-1A2B3C4D5E6F}_is1'
+$managed = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustySnip'
+if ((Test-Path $legacyInno) -or ((Test-Path $managed) -and (Get-ItemProperty $managed).Installer -eq 'NSIS')) {
+    throw 'Hay una instalación gestionada de RustySnip. Usa el Setup.exe oficial y no sobrescribas esta instalación con el script histórico.'
+}
 
 $srcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $exeSrc = Join-Path $srcDir 'rustysnip.exe'

@@ -198,7 +198,7 @@ Ajustes. Los registros (sin capturas ni textos) quedan en
 
 ## Distribución
 
-Generar los paquetes de Windows (ZIP portable + Setup.exe si Inno Setup está instalado + checksums):
+Generar los paquetes de Windows (ZIP portable + Setup.exe con NSIS + checksums):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1
@@ -206,38 +206,50 @@ powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 
 Salida en `dist\` (no versionada):
 
-- `RustySnip-<versión>-portable.zip` — `rustysnip.exe` + README + LICENSE, sin instalar.
-- `RustySnip-<versión>-windows-x64-Setup.exe` — instalador Inno Setup por
-  usuario (sin administrador): doble clic, accesos directos y entrada en
-  *Aplicaciones*; tarea opcional de inicio con Windows. Se genera si Inno
-  Setup (`iscc`) está en el PATH desde `installer\RustySnip.iss` (en la CI
-  se instala con Chocolatey). El ZIP de setup por script (`install.ps1`)
-  sigue generándose en local como alternativa.
-- `SHA256SUMS.txt` — hashes SHA-256 de los artefactos, para subirlos junto al release.
+- `RustySnip-<versión>-portable.zip` — `rustysnip.exe` y avisos de licencia, sin instalar.
+- `RustySnip-<versión>-windows-x64-Setup.exe` — instalador NSIS por usuario
+  (sin administrador): doble clic, accesos directos y entrada en
+  *Aplicaciones*; inicio con Windows opcional. GitHub Actions usa
+  NSIS 3.13 fijado y verificado por SHA-256, compresión zlib.
+- `SHA256SUMS.txt` — hashes SHA-256 de los artefactos.
 
-**macOS y Linux (v0.2+):** los paquetes se compilan en GitHub Actions
-(`.github/workflows/build.yml`, solo compilar):
+**Actualización desde v0.3.0:** el instalador anterior usaba Inno Setup.
+  El nuevo detecta esa instalación y no la sobrescribe ni ejecuta su
+  desinstalador automáticamente. Cierra RustySnip, guarda una copia de
+  cualquier archivo personal que hayas puesto en la carpeta de instalación,
+  y desinstala tú la versión anterior desde *Aplicaciones instaladas* de
+  Windows. Después ejecuta el Setup.exe nuevo. Los ajustes guardados en
+  `%APPDATA%\RustySnip` y las capturas/grabaciones fuera de la carpeta de
+  instalación se conservan; el nuevo desinstalador no borra esos datos.
+  El ZIP portable no requiere desinstalar nada ni toca el registro.
+  Los scripts PowerShell históricos no son el instalador oficial.
 
-- `RustySnip-<versión>-macos.dmg` — imagen de disco con `RustySnip.app`
-  (firma ad-hoc, sin notarizar: la primera apertura es con clic derecho →
-  *Abrir*). Ábrela, arrastra la app a *Aplicaciones* y concede el permiso
-  de **grabación de pantalla** a RustySnip en
+**macOS y Linux:** GitHub Actions (`Validate installers`) produce:
+
+- `RustySnip-<versión>-macos-x64.dmg` y `RustySnip-<versión>-macos-arm64.dmg`
+  — imágenes nativas Intel y Apple Silicon (firma ad-hoc, sin notarizar:
+  puede requerir *Abrir* desde Finder). Arrastra la app a *Aplicaciones* y
+  concede el permiso de **grabación de pantalla** en
   *Ajustes del Sistema → Privacidad y seguridad*.
-- `RustySnip-<versión>-linux-x86_64.AppImage` — el instalador/ejecutable
-  universal de Linux: un único fichero para casi todas las distros modernas
-  (glibc ≥ 2.39, p. ej. Ubuntu 24.04+; necesita FUSE o
-  `--appimage-extract-and-run`). Sin ZIPs ni tarballs en la release.
+- `RustySnip-<versión>-linux-x64.deb` — paquete nativo Debian/Ubuntu,
+  con dependencias de teclado, bandeja, GL/EGL, OCR y captura declaradas.
+- `RustySnip-<versión>-linux-x64.AppImage` — fichero autoportable para distros
+  compatibles (glibc ≥ 2.39, p. ej. Ubuntu 24.04+; necesita FUSE o
+  `--appimage-extract-and-run` y una pila gráfica compatible).
+
+Los artefactos de CI pueden llevar el sufijo `validation`. Solo tras
+verificar los seis formatos y completar la auditoría de fuentes/licencias
+se publicará la versión oficial.
 
 En macOS/Linux el alcance es captura + editor + OCR + vídeo/GIF + audio
 (micrófono; el audio del sistema en macOS no está disponible por API
 pública): el vídeo usa otro encoder (ffmpeg), el OCR Tesseract del sistema
 o empaquetado (si falta, la app avisa y sigue).
 
-**Publicar en GitHub (manual):** crear el tag/release desde la web, subir los
-ZIP de `dist\` + `SHA256SUMS.txt`, y fijar la imagen de social preview
-(`rusty-snip-github-social.png`, 1280×640) en *Settings → General → Social
-preview* (no se puede hacer por commit). El binario no está firmado: sin
-certificado de código, SmartScreen puede mostrar una advertencia la primera vez.
+**Publicación oficial:** sigue [el proceso de release](docs/RELEASE_WORKFLOW.md).
+La firma de macOS es ad-hoc y el binario de Windows no está firmado;
+los sistemas pueden mostrar avisos antes de abrirlos. No se contratan
+certificados ni se cambia la licencia del código.
 
 ## Limitaciones conocidas
 

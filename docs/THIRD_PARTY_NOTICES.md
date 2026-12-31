@@ -5,6 +5,15 @@ Dependencies and packaged binaries have their own licensing obligations.
 This validation notice is an inventory aid, not a declaration that all
 distribution requirements are fulfilled.
 
+## Installer tooling
+
+- The Windows Setup.exe is built with pinned NSIS 3.13 and its zlib
+  compressor. See the [NSIS licence](https://nsis.sourceforge.io/License).
+  Its zlib/libpng terms permit commercial use subject to the applicable
+  notices. The setup payload includes the upstream COPYING document.
+  Exact compiler ZIP SHA-256 and source references are in
+  RELEASE_WORKFLOW.md. No paid installer compiler is used.
+
 ## Native components
 
 - **FFmpeg / ffmpeg-next** (macOS, Linux): RustySnip links the FFmpeg
