@@ -159,6 +159,14 @@ jobs:
             libgtk-3-dev libayatana-appindicator3-dev libayatana-appindicator3-1 \
             libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
             libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb xauth xdotool dbus-daemon x11-xserver-utils fonts-dejavu-core dpkg-dev desktop-file-utils patchelf libfuse2t64
+      - name: Refresh only installed bundled Linux runtime packages
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/rustysnip-runtime-security.tsv"
+          bash scripts/refresh-linux-runtime-packages.sh "$report"
+          echo "RUSTYSNIP_RUNTIME_SECURITY_REPORT=$report" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - name: Build and verify pinned H264/AAC media libraries
         timeout-minutes: 35
@@ -317,6 +325,8 @@ jobs:
           grep -F "libxcb-xkb.so.1 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
           LD_LIBRARY_PATH="$appdir/usr/lib" bash scripts/verify-linux-media-closure.sh "$appdir/usr/bin/rustysnip" "$appdir/usr/lib"
           LD_LIBRARY_PATH="$appdir/usr/lib" python3 scripts/verify-media-libs.py "$appdir/usr/lib"
+          python3 scripts/verify-appimage-native-owners.py "$appdir" "$RUSTYSNIP_MEDIA_SOURCE_DIR/APPIMAGE_NATIVE_OWNERS.json"
+          cp "$RUSTYSNIP_RUNTIME_SECURITY_REPORT" "$RUSTYSNIP_MEDIA_SOURCE_DIR/RUNTIME_SECURITY_UPGRADE.tsv"
       - name: Smoke the actual AppImage settings window
         timeout-minutes: 3
         shell: bash

@@ -194,3 +194,29 @@ The source snapshot matching the upstream build is Alpine aports commit
 the release, and rebuild against that exact runtime, not a future moving
 continuous tag. The historical link command and source provenance are
 part of the source audit.
+
+
+## Targeted Linux runtime security updates
+
+The preceding successful #7 AppImage actually bundled 108 ELF files. Its
+93 distro binary package owners (76 distinct source packages) included
+several older runner-preinstalled libraries since superseded in the
+Ubuntu noble archive; notably OpenSSL 3.0.13-0ubuntu3.16
+([USN-9466-1](https://ubuntu.com/security/notices/USN-9466-1)), zstd
+1.5.5+dfsg2-2build1.1 ([USN-9627-1](https://ubuntu.com/security/notices/USN-9627-1)),
+OpenJPEG 2.5.0-2ubuntu0.5
+([USN-9722-1](https://ubuntu.com/security/notices/USN-9722-1)), nghttp2
+1.59.0-1ubuntu0.4 ([USN-8495-2](https://ubuntu.com/security/notices/USN-8495-2))
+and Kerberos 1.20.1-6ubuntu2.12
+([USN-9887-1](https://ubuntu.com/security/notices/USN-9887-1)).
+
+Before building the final candidate, update only installed packages in
+the observed runtime closure using the normal authenticated Ubuntu APT
+repositories, not a general OS upgrade. Record installed-before/after and
+APT candidate versions, enforce the verified security/regression version
+floors, and inventory every actual bundled ELF file after the AppImage
+is extracted. Its recorded native owner/version must match the installed
+authenticated candidate. Preserve the final exact source package versions
+and signed source archive hashes in the release source material. This
+addresses the identified stale packages; it is not a blanket claim that
+no vulnerabilities remain.

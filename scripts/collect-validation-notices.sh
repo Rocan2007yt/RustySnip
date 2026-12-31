@@ -12,6 +12,9 @@ if [ "$(uname -s)" = Linux ] && [ -n "${RUSTYSNIP_DLOPEN_LIBS:-}" ]; then
   for library in "${DLOPEN_LIBS[@]}"; do test -e "$library"; done
 fi
 mkdir -p "$DEST"
+if [ -n "${RUSTYSNIP_RUNTIME_SECURITY_REPORT:-}" ]; then
+  cp "$RUSTYSNIP_RUNTIME_SECURITY_REPORT" "$DEST/RUNTIME_SECURITY_UPGRADE.tsv"
+fi
 cp LICENSE docs/DISTRIBUTION_NOTICE.md docs/THIRD_PARTY_NOTICES.md docs/RELEASE_SOURCE_COMPLIANCE.md Cargo.lock "$DEST/"
 if [ -n "${RUSTYSNIP_MEDIA_SOURCE_DIR:-}" ]; then
   mkdir -p "$DEST/media-provenance"
