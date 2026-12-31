@@ -42,6 +42,8 @@ jobs:
         run: |
           $setup = Get-ChildItem dist/RustySnip-*-windows-x64-Setup.exe | Select-Object -First 1
           if (-not $setup) { throw "Setup.exe no encontrado en dist/" }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($setup.VersionInfo.FileVersion -notlike "$version*") { throw "Setup.exe version incorrecta: $($setup.VersionInfo.FileVersion)" }
           $innoLog = Join-Path $env:TEMP 'innosetup.log'
           function Show-InnoLogs {
               Write-Host "--- Inno log (/LOG): $innoLog ---"
@@ -60,6 +62,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Setup.exe falló con exit code $($p.ExitCode)" }
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\RustySnip\rustysnip.exe'
           if (-not (Test-Path $exe)) { throw "smoke: el exe no quedó instalado" }
+          if ((Get-Item $exe).VersionInfo.FileVersion -notlike "$version*") { throw "smoke: version del exe instalada incorrecta" }
           $p = Start-Process $exe -PassThru
           Start-Sleep -Seconds 4
           if ($p.HasExited) { throw "smoke: la app murió al arrancar" }
@@ -99,11 +102,13 @@ jobs:
             build-essential clang pkg-config \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
             libasound2-dev \
-            libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-xkb1 libwayland-dev \
+            libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxinerama1 libxext6 libxrender1 libxfixes3 \
+            libwayland-client0 libwayland-cursor0 libwayland-egl1 libegl1 libgl1 libgl1-mesa-dri \
             libegl-dev libgl1-mesa-dev libgbm-dev \
-            libgtk-3-dev libayatana-appindicator3-dev \
+            libgtk-3-dev libayatana-appindicator3-dev libayatana-appindicator3-1 \
             libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
-            libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb xauth x11-xserver-utils fonts-dejavu-core dpkg-dev desktop-file-utils patchelf libfuse2t64
+            libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb xauth xdotool dbus-daemon x11-xserver-utils fonts-dejavu-core dpkg-dev desktop-file-utils patchelf libfuse2t64
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
         run: cargo test --locked
@@ -121,6 +126,10 @@ jobs:
           export RUSTYSNIP_PATTERN_BIN="$RUNNER_TEMP/rustysnip-x11-pattern"
           cc -std=c11 -Wall -Wextra -Werror tests/fixtures/x11_pattern.c -lX11 -o "$RUSTYSNIP_PATTERN_BIN"
           xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp -noreset' cargo test --locked --test linux_functional_tests -- --ignored --nocapture
+      - name: Smoke native Linux settings window
+        timeout-minutes: 2
+        shell: bash
+        run: bash scripts/smoke-linux.sh "$PWD/target/release/rustysnip"
       - name: Package native DEB
         shell: bash
         run: |
@@ -131,16 +140,34 @@ jobs:
           install -m644 installer/rustysnip.desktop deb-stage/usr/share/applications/
           install -m644 assets/iconos/rusty-snip-icon-256.png deb-stage/usr/share/icons/hicolor/256x256/apps/rustysnip.png
           install -m644 README.md LICENSE deb-stage/usr/share/doc/rustysnip/
+          export RUSTYSNIP_DLOPEN_LIBS="/usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0:/usr/lib/x86_64-linux-gnu/libxcb-xkb.so.1:/usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1"
           bash scripts/collect-validation-notices.sh deb-stage/usr/share/doc/rustysnip target/release/rustysnip
           desktop-file-validate deb-stage/usr/share/applications/rustysnip.desktop
           mkdir -p debian
           printf 'Source: rustysnip\nMaintainer: ROCANSTUDIO <noreply@github.com>\n\nPackage: rustysnip\nArchitecture: amd64\nDescription: RustySnip validation build\n' > debian/control
           deps=$(dpkg-shlibdeps -O -e deb-stage/usr/bin/rustysnip | sed -n 's/^shlibs:Depends=//p')
           test -n "$deps"
-          printf 'Package: rustysnip\nVersion: %s\nArchitecture: amd64\nMaintainer: ROCANSTUDIO <noreply@github.com>\nSection: graphics\nPriority: optional\nDepends: %s, tesseract-ocr-eng, tesseract-ocr-spa\nRecommends: xdg-desktop-portal\nDescription: RustySnip local screen capture validation build\n' "$VERSION" "$deps" > deb-stage/DEBIAN/control
+          # These are opened with dlopen by winit/xkbcommon-dl/glutin and
+          # tray-icon, so dpkg-shlibdeps cannot see them all in DT_NEEDED.
+          deps="$deps, libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxinerama1, libxext6, libxrender1, libxfixes3, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libayatana-appindicator3-1"
+          printf 'Package: rustysnip\nVersion: %s\nArchitecture: amd64\nMaintainer: ROCANSTUDIO <noreply@github.com>\nSection: graphics\nPriority: optional\nDepends: %s, tesseract-ocr-eng, tesseract-ocr-spa\nRecommends: xdg-desktop-portal, libgl1-mesa-dri\nDescription: RustySnip local screen capture validation build\n' "$VERSION" "$deps" > deb-stage/DEBIAN/control
           dpkg-deb --root-owner-group --build deb-stage "dist/RustySnip-$VERSION-linux-x64-validation.deb"
           dpkg-deb --info dist/*.deb
           dpkg-deb --contents dist/*.deb
+          test "$(dpkg-deb -f dist/*.deb Architecture)" = amd64
+          test "$(dpkg-deb -f dist/*.deb Version)" = "$VERSION"
+          dpkg-deb -f dist/*.deb Depends | grep -q 'libxkbcommon-x11-0'
+          dpkg-deb -f dist/*.deb Depends | grep -q 'libayatana-appindicator3-1'
+      - name: Install and launch the DEB
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          sudo apt-get install -y --no-install-recommends ./dist/*.deb
+          trap 'sudo apt-get remove -y rustysnip' EXIT
+          test "$(dpkg-query -W -f='${Version}' rustysnip)" = "$VERSION"
+          bash scripts/smoke-linux.sh /usr/bin/rustysnip
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64-deb-validation
@@ -165,28 +192,42 @@ jobs:
           test -f "$TESSDATA/spa.traineddata"
           cp "$TESSDATA"/{eng,spa}.traineddata AppDir/usr/share/tessdata/
           if [ -f "$TESSDATA/osd.traineddata" ]; then cp "$TESSDATA/osd.traineddata" AppDir/usr/share/tessdata/; fi
+          export RUSTYSNIP_DLOPEN_LIBS="/usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0:/usr/lib/x86_64-linux-gnu/libxcb-xkb.so.1:/usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1"
           bash scripts/collect-validation-notices.sh AppDir/usr/share/doc/rustysnip target/release/rustysnip AppDir/usr/share/tessdata
           curl --fail --location --retry 3 -o /tmp/linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
           echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy-x86_64.AppImage' | sha256sum -c -
           chmod +x /tmp/linuxdeploy-x86_64.AppImage
           export LDAI_OUTPUT="RustySnip-$VERSION-linux-x64-validation.AppImage"
-          /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/rustysnip -d AppDir/usr/share/applications/rustysnip.desktop -i AppDir/usr/share/icons/hicolor/256x256/apps/rustysnip.png --output appimage
+          libdir=/usr/lib/x86_64-linux-gnu
+          # Include the coherent keyboard pair and XCB keyboard extension
+          # plus the dynamically loaded GTK tray indicator from this exact
+          # runner; linuxdeploy resolves their shared-library closure.
+          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libayatana-appindicator3.so.1; do
+            test -e "$libdir/$lib"
+          done
+          /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/rustysnip \
+            --library "$libdir/libxkbcommon.so.0" --library "$libdir/libxkbcommon-x11.so.0" \
+            --library "$libdir/libxcb-xkb.so.1" --library "$libdir/libayatana-appindicator3.so.1" \
+            -d AppDir/usr/share/applications/rustysnip.desktop -i AppDir/usr/share/icons/hicolor/256x256/apps/rustysnip.png --output appimage
           test -s "$LDAI_OUTPUT"
           mv "$LDAI_OUTPUT" dist/
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
-      - name: Smoke AppImage (isolated X11; must stay running)
-        timeout-minutes: 2
-        run: |
-          export APPIMAGE_EXTRACT_AND_RUN=1
-          export XDG_CONFIG_HOME="$(mktemp -d)"
-          rc=0
-          timeout 10 xvfb-run -a -s '-screen 0 1024x768x24' ./dist/*.AppImage || rc=$?
-          test "$rc" -eq 124
-          test -d "$XDG_CONFIG_HOME/RustySnip/logs"
-          if grep -R -F 'la aplicación terminó con error' "$XDG_CONFIG_HOME/RustySnip/logs"; then
-            echo "AppImage startup failed"
-            exit 1
-          fi
+          appdir="$RUNNER_TEMP/squashfs-root"
+          for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libayatana-appindicator3.so.1; do
+            test -e "$appdir/usr/lib/$lib"
+            readelf -h "$appdir/usr/lib/$lib" | grep 'Machine:.*X86-64'
+            LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$appdir/usr/lib/$lib" > "$RUNNER_TEMP/$lib.ldd"
+            cat "$RUNNER_TEMP/$lib.ldd"
+            if grep -Fq 'not found' "$RUNNER_TEMP/$lib.ldd"; then exit 1; fi
+          done
+          grep -F "libxkbcommon.so.0 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
+          grep -F "libxcb-xkb.so.1 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
+      - name: Smoke the actual AppImage settings window
+        timeout-minutes: 3
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: bash scripts/smoke-linux.sh "$PWD"/dist/*.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64-appimage-validation

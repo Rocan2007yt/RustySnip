@@ -6,6 +6,11 @@ DEST="$1"
 BINARY="$2"
 TESSDATA="${3:-}"
 DYLIB_LOG="${4:-}"
+DLOPEN_LIBS=()
+if [ "$(uname -s)" = Linux ] && [ -n "${RUSTYSNIP_DLOPEN_LIBS:-}" ]; then
+  IFS=: read -r -a DLOPEN_LIBS <<< "$RUSTYSNIP_DLOPEN_LIBS"
+  for library in "${DLOPEN_LIBS[@]}"; do test -e "$library"; done
+fi
 mkdir -p "$DEST"
 cp LICENSE docs/THIRD_PARTY_NOTICES.md docs/RELEASE_SOURCE_COMPLIANCE.md Cargo.lock "$DEST/"
 python3 scripts/collect-rust-notices.py "$DEST/rust-notices"
@@ -41,12 +46,15 @@ PYTHON
   fi
   printf '\nNative dependency inventory\n'
   if [ "$(uname -s)" = Linux ]; then
-    links="$(ldd "$BINARY")"
-    printf '%s\n' "$links"
-    if printf '%s\n' "$links" | grep -F 'not found'; then
-      echo 'Missing linked native dependency' >&2
-      exit 1
-    fi
+    for target in "$BINARY" "${DLOPEN_LIBS[@]}"; do
+      printf '\nLinked dependencies of %s\n' "$target"
+      links="$(ldd "$target")"
+      printf '%s\n' "$links"
+      if printf '%s\n' "$links" | grep -F 'not found'; then
+        echo 'Missing linked native dependency' >&2
+        exit 1
+      fi
+    done
     printf '\nDebian package inventory (binary, version, source, source version)\n'
     dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n'
   else
@@ -104,7 +112,12 @@ if [ "$(uname -s)" = Linux ]; then
         cp -L "$copyright" "$DEST/debian-copyright/$owner.txt"
       fi
     done
-  done < <(ldd "$BINARY" | awk '$2 == "=>" && $3 ~ /^\// {print $3}')
+  done < <(
+    for target in "$BINARY" "${DLOPEN_LIBS[@]}"; do
+      if [ "$target" != "$BINARY" ]; then printf '%s\n' "$target"; fi
+      ldd "$target" | awk '$2 == "=>" && $3 ~ /^\// {print $3}'
+    done | sort -u
+  )
   for package in tesseract-ocr-eng tesseract-ocr-spa; do
     printf 'OCR model\t' >> "$DEST/native-owners.tsv"
     dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' "$package" >> "$DEST/native-owners.tsv"

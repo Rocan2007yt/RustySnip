@@ -3336,7 +3336,7 @@ pub fn run() -> Result<(), eframe::Error> {
         .with_title("RustySnip")
         .with_inner_size(SETTINGS_SIZE)
         .with_min_inner_size(egui::vec2(340.0, 300.0))
-        .with_visible(false);
+        .with_visible(cfg!(target_os = "linux"));
     let viewport = match window_icon() {
         Some(icon) => viewport.with_icon(std::sync::Arc::new(icon)),
         None => viewport,

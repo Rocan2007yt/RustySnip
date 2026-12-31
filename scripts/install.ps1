@@ -61,7 +61,7 @@ if (-not $NoDesktopShortcut) {
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustySnip'
 New-Item -Path $uninstallKey -Force | Out-Null
 $version = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
-if ([string]::IsNullOrWhiteSpace($version)) { $version = '0.1.0' }
+if ([string]::IsNullOrWhiteSpace($version)) { $version = '0.3.1' }
 $uninstallScript = Join-Path $InstallDir 'uninstall.ps1'
 $uninstallString = if (Test-Path -LiteralPath $uninstallScript) {
     "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstallScript`""

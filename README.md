@@ -11,10 +11,13 @@ copia al portapapeles (y se guarda en disco si quieres).
 
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
-> **Estado: Hitos 0–5 implementados** (captura, editor, OCR/extras, vídeo/GIF
-> y distribución local) + **v0.2 multiplataforma** (Windows, macOS y Linux).
+> **Estado: v0.3.1 en validación** (captura, editor, OCR/extras, vídeo/GIF
+> y distribución local en Windows, macOS y Linux). La última release pública
+> anterior sigue siendo v0.3.0 hasta completar las pruebas y la publicación autorizada.
 > La especificación completa está en [`docs/especificacion.md`](docs/especificacion.md).
-> La publicación en GitHub (release + social preview) se hace a mano desde la web del repo.
+> La compilación utiliza exclusivamente **Validate installers**. La publicación
+> oficial requiere pruebas completas, auditoría de licencias/fuentes y aprobación.
+> Consulta [el proceso de release](docs/RELEASE_WORKFLOW.md).
 
 ## Qué hace esta versión
 

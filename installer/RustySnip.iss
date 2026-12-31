@@ -5,7 +5,7 @@
 
 #define AppName "RustySnip"
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.3.1"
 #endif
 #define AppExeName "rustysnip.exe"
 
@@ -13,6 +13,7 @@
 AppId={{8F3A5C21-7E4B-4D2A-9C6E-1A2B3C4D5E6F}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
 AppPublisher=RustySnip
 LicenseFile=..\LICENSE
 PrivilegesRequired=lowest
