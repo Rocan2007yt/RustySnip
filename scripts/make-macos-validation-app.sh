@@ -97,7 +97,8 @@ test -s "$APP/Contents/share/tessdata/spa.traineddata"
 # than /opt/local/lib/, unlike @executable_path/../Frameworks/ (which did not fit).
 BUNDLE_PREFIX='@executable_path/../Frameworks/'
 if [ "$PACKAGE_ARCH" = "x64" ]; then BUNDLE_PREFIX='@rpath/'; fi
-dylibbundler -od -b -x "$APP/Contents/MacOS/rustysnip" -d "$APP/Contents/Frameworks/" -p "$BUNDLE_PREFIX"
+DYLIB_LOG="$(mktemp)"
+dylibbundler -od -b -x "$APP/Contents/MacOS/rustysnip" -d "$APP/Contents/Frameworks/" -p "$BUNDLE_PREFIX" 2>&1 | tee "$DYLIB_LOG"
 if [ "$PACKAGE_ARCH" = "x64" ]; then
   # The app's LC_RPATH makes @rpath references resolve from the relocated app.
   # Strip non-bundle build paths to ensure the bundled libraries are used.
@@ -132,7 +133,8 @@ while IFS= read -r -d '' lib; do
     done < <(printf '%s\n' "$DEPENDENCIES" | awk '{print $1}')
   fi
 done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0)
-bash scripts/collect-validation-notices.sh "$APP/Contents/Resources/notices" "$APP/Contents/MacOS/rustysnip" "$APP/Contents/share/tessdata"
+bash scripts/collect-validation-notices.sh "$APP/Contents/Resources/notices" "$APP/Contents/MacOS/rustysnip" "$APP/Contents/share/tessdata" "$DYLIB_LOG"
+rm -f "$DYLIB_LOG"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 plutil -lint "$APP/Contents/Info.plist"

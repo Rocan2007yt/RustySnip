@@ -40,6 +40,8 @@ Source: "..\dist\staging-setup\README.md"; DestDir: "{app}"; Flags: ignoreversio
 Source: "..\dist\staging-setup\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging-setup\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging-setup\Cargo.lock"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\staging-setup\RELEASE_SOURCE_COMPLIANCE.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\staging-setup\rust-notices\*"; DestDir: "{app}\rust-notices"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"
