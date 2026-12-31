@@ -143,3 +143,29 @@ binary merely to avoid GPL obligations. For this open-source project's
 existing linked build, the verified corresponding-source route is generally
 the smaller engineering change, subject to complete license review and
 owner approval of distribution terms.
+
+## Pinned minimal Unix media candidate
+
+The previous Ubuntu validation #5 actually linked full FFmpeg with
+`--enable-libzvbi`: libzvbi 0.2.42-2 includes GPL-2.0-only packet sources.
+That prevents assuming a GPLv3-compatible combined distribution with Apache
+2.0 Tesseract. Do not promote that binary. The new validation route builds
+FFmpeg 9.1 and VideoLAN x264 commit
+`b35605ace3ddf7c1a5d67a2eb553f034aef41d55` from the exact hashed archives
+above, with `--disable-autodetect --enable-gpl --enable-version3`, no
+libzvbi/nonfree/extra external codecs, and only H.264/AAC MP4 capabilities.
+See `scripts/build-minimal-media.sh` for the precise configure invocation.
+
+Each Unix CI job saves the real effective codec license, configure, linked
+closure, upstream license texts, original archives and SHA-256 manifest in
+a separate media-source artifact. Its C fixture encodes and decodes actual
+H.264/AAC MP4 without invoking any CLI; Rust integration tests export the
+synthetic video to GIF. Linux DEB privately embeds these libraries instead of
+substituting the distro's FFmpeg, and AppImage/DMG include them too.
+
+The media source artifact covers these two custom libraries only, **not**
+all corresponding source for the combined application. The remaining
+crate/native dependency license audit and complete source capture still
+apply as above. Do not alter the MIT source license by implication. Final
+combined-distribution terms, H.264/AAC patent considerations, all source
+and notices remain explicit pre-release gates requiring owner review.

@@ -133,6 +133,15 @@ while IFS= read -r -d '' lib; do
     done < <(printf '%s\n' "$DEPENDENCIES" | awk '{print $1}')
   fi
 done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0)
+# Require all six pinned media components in the relocated bundle.
+if [ -n "${RUSTYSNIP_MEDIA_PREFIX:-}" ]; then
+  for component in libavcodec libavformat libavutil libswscale libswresample libx264; do
+    find "$APP/Contents/Frameworks" -name "$component.*.dylib" -print -quit | grep .
+  done
+  while IFS= read -r -d '' library; do
+    if otool -L "$library" | grep -Ei 'libzvbi|libx265|libfdk'; then exit 1; fi
+  done < <(find "$APP/Contents/Frameworks" -type f -print0)
+fi
 bash scripts/collect-validation-notices.sh "$APP/Contents/Resources/notices" "$APP/Contents/MacOS/rustysnip" "$APP/Contents/share/tessdata" "$DYLIB_LOG"
 rm -f "$DYLIB_LOG"
 codesign --force --deep -s - "$APP"

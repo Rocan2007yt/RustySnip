@@ -135,8 +135,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang pkg-config \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+            build-essential clang pkg-config nasm \
             libasound2-dev \
             libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-xkb1 libwayland-dev \
             libx11-xcb1 libxcursor1 libxrandr2 libxi6 libxinerama1 libxext6 libxrender1 libxfixes3 \
@@ -146,6 +145,14 @@ jobs:
             libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
             libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb xauth xdotool dbus-daemon x11-xserver-utils fonts-dejavu-core dpkg-dev desktop-file-utils patchelf libfuse2t64
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify pinned H264/AAC media libraries
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/rustysnip-media"
+          bash scripts/build-minimal-media.sh "$prefix" "$RUNNER_TEMP/rustysnip-media-source" "$RUNNER_TEMP/rustysnip-media-work"
+          printf '%s\n' "RUSTYSNIP_MEDIA_PREFIX=$prefix" "RUSTYSNIP_MEDIA_SOURCE_DIR=$RUNNER_TEMP/rustysnip-media-source" "RUSTYSNIP_MEDIA_TEST_MP4=$RUNNER_TEMP/rustysnip-media-work/synthetic-media.mp4" "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}" "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
       - name: Tests
         run: cargo test --locked
       - name: Build release
@@ -181,7 +188,16 @@ jobs:
           desktop-file-validate deb-stage/usr/share/applications/rustysnip.desktop
           mkdir -p debian
           printf 'Source: rustysnip\nMaintainer: ROCANSTUDIO <noreply@github.com>\n\nPackage: rustysnip\nArchitecture: amd64\nDescription: RustySnip validation build\n' > debian/control
-          deps=$(dpkg-shlibdeps -O -e deb-stage/usr/bin/rustysnip | sed -n 's/^shlibs:Depends=//p')
+          bash scripts/stage-linux-media.sh deb-stage/usr/lib/rustysnip deb-stage/usr/bin/rustysnip '$ORIGIN/../lib/rustysnip'
+          media_args=()
+          for lib in deb-stage/usr/lib/rustysnip/*.so.*; do
+            if [ -L "$lib" ]; then continue; fi
+            media_args+=(-e "$lib")
+            soname=$(readelf -d "$lib" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
+            printf '%s %s rustysnip\n' "${soname%%.so.*}" "${soname#*.so.}" >> debian/shlibs.local
+          done
+          sort -u -o debian/shlibs.local debian/shlibs.local
+          deps=$(env -u LD_LIBRARY_PATH dpkg-shlibdeps -l"$PWD/deb-stage/usr/lib/rustysnip" -xrustysnip -O -e deb-stage/usr/bin/rustysnip "${media_args[@]}" | sed -n 's/^shlibs:Depends=//p')
           test -n "$deps"
           # These are opened with dlopen by winit/xkbcommon-dl/glutin and
           # tray-icon, so dpkg-shlibdeps cannot see them all in DT_NEEDED.
@@ -203,6 +219,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends ./dist/*.deb
           trap 'sudo apt-get remove -y rustysnip' EXIT
           test "$(dpkg-query -W -f='${Version}' rustysnip)" = "$VERSION"
+          unset LD_LIBRARY_PATH
+          ldd /usr/bin/rustysnip > "$RUNNER_TEMP/installed-deb.ldd"
+          grep -E 'libavcodec\.so\.[0-9]+ => /usr/lib/rustysnip/' "$RUNNER_TEMP/installed-deb.ldd"
+          grep -E 'libx264\.so\.[0-9]+ => /usr/lib/rustysnip/' "$RUNNER_TEMP/installed-deb.ldd"
+          if grep -Eiq 'libzvbi|libx265|not found' "$RUNNER_TEMP/installed-deb.ldd"; then exit 1; fi
+          python3 scripts/verify-media-libs.py /usr/lib/rustysnip
           bash scripts/smoke-linux.sh /usr/bin/rustysnip
       - uses: actions/upload-artifact@v4
         with:
@@ -241,10 +263,16 @@ jobs:
           for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libayatana-appindicator3.so.1; do
             test -e "$libdir/$lib"
           done
+          media_args=()
+          for lib in "$RUSTYSNIP_MEDIA_PREFIX"/lib/*.so.*; do
+            if [ -L "$lib" ]; then continue; fi
+            soname=$(readelf -d "$lib" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
+            media_args+=(--library "$RUSTYSNIP_MEDIA_PREFIX/lib/$soname")
+          done
           /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/rustysnip \
             --library "$libdir/libxkbcommon.so.0" --library "$libdir/libxkbcommon-x11.so.0" \
             --library "$libdir/libxcb-xkb.so.1" --library "$libdir/libayatana-appindicator3.so.1" \
-            -d AppDir/usr/share/applications/rustysnip.desktop -i AppDir/usr/share/icons/hicolor/256x256/apps/rustysnip.png --output appimage
+            "${media_args[@]}" -d AppDir/usr/share/applications/rustysnip.desktop -i AppDir/usr/share/icons/hicolor/256x256/apps/rustysnip.png --output appimage
           test -s "$LDAI_OUTPUT"
           mv "$LDAI_OUTPUT" dist/
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
@@ -258,16 +286,27 @@ jobs:
           done
           grep -F "libxkbcommon.so.0 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
           grep -F "libxcb-xkb.so.1 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
+          LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$appdir/usr/bin/rustysnip" > "$RUNNER_TEMP/appimage-media.ldd"
+          grep -F "=> $appdir/usr/lib/libavcodec.so." "$RUNNER_TEMP/appimage-media.ldd"
+          grep -F "=> $appdir/usr/lib/libx264.so." "$RUNNER_TEMP/appimage-media.ldd"
+          if grep -Eiq 'libzvbi|libx265|not found' "$RUNNER_TEMP/appimage-media.ldd"; then exit 1; fi
+          LD_LIBRARY_PATH="$appdir/usr/lib" python3 scripts/verify-media-libs.py "$appdir/usr/lib"
       - name: Smoke the actual AppImage settings window
         timeout-minutes: 3
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: bash scripts/smoke-linux.sh "$PWD"/dist/*.AppImage
+        run: env -u LD_LIBRARY_PATH bash scripts/smoke-linux.sh "$PWD"/dist/*.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x64-appimage-validation
           path: dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-media-source-validation
+          path: ${{ env.RUSTYSNIP_MEDIA_SOURCE_DIR }}/
           if-no-files-found: error
           retention-days: 14
   macos:
@@ -290,7 +329,7 @@ jobs:
       - name: Dependencias (Apple Silicon)
         if: matrix.arch == 'arm64'
         run: |
-          brew install ffmpeg tesseract pkg-config llvm dylibbundler
+          brew install tesseract pkg-config llvm dylibbundler nasm
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
       - name: Dependencias binarias (Intel)
         if: matrix.arch == 'x64'
@@ -307,13 +346,13 @@ jobs:
           sudo /opt/local/bin/port -N selfupdate
           # MacPorts chooses prebuilt, signed archives when available.
           # Allow a small port to build if a fresh update has no archive yet; bound the step.
-          sudo /opt/local/bin/port -N install ffmpeg tesseract tesseract-eng tesseract-spa pkgconfig dylibbundler
+          sudo /opt/local/bin/port -N install tesseract tesseract-eng tesseract-spa pkgconfig dylibbundler nasm
           echo "/opt/local/bin" >> "$GITHUB_PATH"
           export PATH="/opt/local/bin:$PATH"
           export PKG_CONFIG_PATH="/opt/local/lib/pkgconfig:/opt/local/share/pkgconfig"
           export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
           printf '%s\n' "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR" "PKG_CONFIG=/opt/local/bin/pkg-config" >> "$GITHUB_ENV"
-          pkg-config --modversion libavcodec libavformat libavutil libswscale libswresample tesseract lept
+          pkg-config --modversion tesseract lept
           # Reuse preinstalled LLVM 18. Do not build a new toolchain.
           CLANG_LIB="$(brew --prefix llvm@18)/lib"
           if ! test -f "$CLANG_LIB/libclang.dylib"; then
@@ -326,8 +365,16 @@ jobs:
           TESSDIR="$(dirname "$TESSFILE")"
           test -f "$TESSDIR/spa.traineddata"
           echo "VALIDATION_TESSDATA=$TESSDIR" >> "$GITHUB_ENV"
-          /opt/local/bin/port installed ffmpeg tesseract tesseract-eng tesseract-spa pkgconfig dylibbundler
+          /opt/local/bin/port installed tesseract tesseract-eng tesseract-spa pkgconfig dylibbundler nasm
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build and verify pinned H264/AAC media libraries
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/rustysnip-media"
+          bash scripts/build-minimal-media.sh "$prefix" "$RUNNER_TEMP/rustysnip-media-source" "$RUNNER_TEMP/rustysnip-media-work"
+          printf '%s\n' "RUSTYSNIP_MEDIA_PREFIX=$prefix" "RUSTYSNIP_MEDIA_SOURCE_DIR=$RUNNER_TEMP/rustysnip-media-source" "RUSTYSNIP_MEDIA_TEST_MP4=$RUNNER_TEMP/rustysnip-media-work/synthetic-media.mp4" "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}" "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
       - name: Tests
         run: cargo test --locked
       - name: Build release and package
@@ -344,5 +391,11 @@ jobs:
         with:
           name: macos-${{ matrix.arch }}-dmg-validation
           path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}-media-source-validation
+          path: ${{ env.RUSTYSNIP_MEDIA_SOURCE_DIR }}/
           if-no-files-found: error
           retention-days: 14

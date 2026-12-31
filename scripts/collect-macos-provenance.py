@@ -6,6 +6,7 @@ current upstream formula or port. Missing origins are flagged for release
 review. This script neither fetches binaries nor publishes anything.
 """
 import csv
+import os
 from pathlib import Path
 import re
 import shutil
@@ -39,7 +40,13 @@ for origin in origins:
     path = Path(origin)
     resolved = path.resolve()
     owner = ""
-    if str(resolved).startswith("/opt/homebrew/Cellar/"):
+    media = os.environ.get("RUSTYSNIP_MEDIA_PREFIX")
+    if media and resolved.is_relative_to(Path(media).resolve() / "lib"):
+        if resolved.name.startswith(("libav", "libsw")):
+            owner = "pinned-media:ffmpeg@9.1"
+        elif resolved.name.startswith("libx264"):
+            owner = "pinned-media:x264@b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
+    elif str(resolved).startswith("/opt/homebrew/Cellar/"):
         parts = resolved.parts
         if len(parts) >= 7:
             formula, version = parts[4:6]

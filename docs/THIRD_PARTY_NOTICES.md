@@ -19,6 +19,11 @@ distribution requirements are fulfilled.
 - **FFmpeg / ffmpeg-next** (macOS, Linux): RustySnip links the FFmpeg
   libraries directly for H.264/AAC recording and GIF decoding. No external
   `ffmpeg` executable is needed at runtime.
+  The pinned Unix validation library intentionally enables GPLv3-or-later
+  and libx264, and excludes libzvbi and other unneeded external codecs.
+  Exact source archives, checksums, configure and effective license are
+  archived separately; the complete corresponding-source and owner review
+  gates still apply before release.
   FFmpeg's effective license depends on the build configuration; GPL
   components, including libx264 where enabled, change the terms applicable
   to a combined executable. See https://ffmpeg.org/legal.html and

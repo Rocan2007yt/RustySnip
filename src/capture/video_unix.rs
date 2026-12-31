@@ -497,6 +497,9 @@ impl RecordJob {
                 if packet.dts().is_none() {
                     packet.set_dts(packet.pts());
                 }
+                if packet.duration() <= 0 {
+                    packet.set_duration(1);
+                }
                 packet.rescale_ts((1, fps as i32), video_time_base);
                 packet
                     .write_interleaved(&mut output)
@@ -571,6 +574,9 @@ impl RecordJob {
             packet.set_stream(video_index);
             if packet.dts().is_none() {
                 packet.set_dts(packet.pts());
+            }
+            if packet.duration() <= 0 {
+                packet.set_duration(1);
             }
             packet.rescale_ts((1, fps as i32), video_time_base);
             packet

@@ -13,6 +13,10 @@ if [ "$(uname -s)" = Linux ] && [ -n "${RUSTYSNIP_DLOPEN_LIBS:-}" ]; then
 fi
 mkdir -p "$DEST"
 cp LICENSE docs/THIRD_PARTY_NOTICES.md docs/RELEASE_SOURCE_COMPLIANCE.md Cargo.lock "$DEST/"
+if [ -n "${RUSTYSNIP_MEDIA_SOURCE_DIR:-}" ]; then
+  mkdir -p "$DEST/media-provenance"
+  cp "$RUSTYSNIP_MEDIA_SOURCE_DIR"/*.txt "$RUSTYSNIP_MEDIA_SOURCE_DIR"/FFMPEG-LICENSE.md "$DEST/media-provenance/"
+fi
 python3 scripts/collect-rust-notices.py "$DEST/rust-notices"
 INFO="$DEST/RUNTIME_BUILD_INFO.txt"
 trap 'if [ -f "$INFO" ]; then tail -n 50 "$INFO" >&2; fi' ERR
@@ -91,6 +95,12 @@ if [ "$(uname -s)" = Linux ]; then
   printf 'library\tbinary_package\tbinary_version\tsource_package\tsource_version\n' > "$DEST/native-owners.tsv"
   while IFS= read -r library; do
     path="$(readlink -f "$library")"
+    if [ -n "${RUSTYSNIP_MEDIA_PREFIX:-}" ] && [[ "$path" = "$RUSTYSNIP_MEDIA_PREFIX"/lib/* ]]; then
+      case "$(basename "$path")" in
+        libav*|libsw*) printf '%s\tpinned-media:ffmpeg\t9.1\tffmpeg\t9.1\n' "$library" >> "$DEST/native-owners.tsv"; continue ;;
+        libx264*) printf '%s\tpinned-media:x264\tb35605ace3ddf7c1a5d67a2eb553f034aef41d55\tx264\tb35605ace3ddf7c1a5d67a2eb553f034aef41d55\n' "$library" >> "$DEST/native-owners.tsv"; continue ;;
+      esac
+    fi
     owners="$(dpkg-query -S "$path" "$library" 2>/dev/null || true)"
     names="$(printf '%s\n' "$owners" | sed -n 's/: \/.*$//p' | tr ',' ' ' | sort -u)"
     if [ -z "$names" ]; then
