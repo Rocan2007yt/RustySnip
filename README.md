@@ -11,9 +11,11 @@ copia al portapapeles (y se guarda en disco si quieres).
 
 Sin cuentas, sin telemetría y sin subir nada a internet. Todo se procesa en tu PC.
 
-> **Estado: v0.3.1 en validación** (captura, editor, OCR/extras, vídeo/GIF
-> y distribución local en Windows, macOS y Linux). La última release pública
-> anterior sigue siendo v0.3.0 hasta completar las pruebas y la publicación autorizada.
+> **Versión: 0.3.1** (captura, editor, OCR/extras, vídeo/GIF y
+> distribución local en Windows, macOS y Linux).
+> La publicación oficial y sus fuentes se identifican en
+> [GitHub Releases](https://github.com/Rocan2007yt/RustySnip/releases).
+> Los artefactos de validación de CI no son releases oficiales por sí mismos.
 > La especificación completa está en [`docs/especificacion.md`](docs/especificacion.md).
 > La compilación utiliza exclusivamente **Validate installers**. La publicación
 > oficial requiere pruebas completas, auditoría de licencias/fuentes y aprobación.
@@ -237,9 +239,10 @@ Salida en `dist\` (no versionada):
   compatibles (glibc ≥ 2.39, p. ej. Ubuntu 24.04+; necesita FUSE o
   `--appimage-extract-and-run` y una pila gráfica compatible).
 
-Los artefactos de CI pueden llevar el sufijo `validation`. Solo tras
-verificar los seis formatos y completar la auditoría de fuentes/licencias
-se publicará la versión oficial.
+Los nombres de los artefactos temporales de CI pueden llevar el sufijo
+`validation`; sus ficheros internos usan los nombres versionados indicados
+arriba. Solo se publican los seis formatos verificados y sus correspondientes
+fuentes tras completar la auditoría de licencias.
 
 En macOS/Linux el alcance es captura + editor + OCR + vídeo/GIF + audio
 (micrófono; el audio del sistema en macOS no está disponible por API
@@ -332,4 +335,10 @@ La *social preview* no se puede subir por commit: hay que hacerlo a mano en
 
 ## Licencia
 
-Pendiente de decisión (sin licencia por ahora: repo de trabajo local).
+El código fuente original de RustySnip conserva la [licencia MIT](LICENSE).
+Los binarios combinados de Linux y macOS enlazan FFmpeg con x264 y se
+distribuyen bajo GPLv3 o posterior, conservando las licencias individuales
+de terceros. Windows usa las API multimedia/OCR del sistema y no enlaza
+esta compilación Unix de FFmpeg. Consulta
+[el aviso de distribución](docs/DISTRIBUTION_NOTICE.md) y las fuentes de la
+[release v0.3.1](https://github.com/Rocan2007yt/RustySnip/releases/tag/v0.3.1).

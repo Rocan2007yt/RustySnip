@@ -3,7 +3,7 @@
 ## Current candidate
 
 - Latest previous public release: **v0.3.0**.
-- Candidate version: **v0.3.1** (not an official release yet).
+- Target version: **v0.3.1**. Official status is determined by the verified GitHub release; a CI validation artifact alone is not public publication.
 - Six desktop installers, no Android.
 
 The version in Cargo.toml must match the RustySnip package in Cargo.lock,
@@ -37,7 +37,7 @@ The installed app and installer metadata must be 0.3.1 for this candidate.
 | macOS Intel x64 | RustySnip-0.3.1-macos-x64.dmg |
 | macOS Apple Silicon arm64 | RustySnip-0.3.1-macos-arm64.dmg |
 
-CI artifact/archive names may have a `validation` suffix. Only the actual
+CI artifact/archive names may have a `validation` suffix, but the contained files use the exact official versioned names above. Only the actual
 tested binaries inside those archives may become the official assets,
 not the temporary Actions ZIP containers. Renaming a verified file must not
 change its contents or SHA-256. Produce a final manifest and SHA256SUMS.
@@ -69,10 +69,15 @@ deleted by the new uninstaller.
    including the real effective FFmpeg licence and the exact corresponding
    source assets required by the linked components. Use auxiliary source
    archives and license/notice files separate from the six installers.
+   The owner has selected GPLv3-or-later distribution for the combined Unix
+   binaries with corresponding source, preserving the original MIT source
+   licence. The platform-specific notice is in DISTRIBUTION_NOTICE.md.
    Do not relabel GPL-linked binaries as MIT-only or silently alter the
    RustySnip source licence.
-3. Obtain the project owner's explicit approval of the release and any
-   distribution terms or limitations. Free unsigned/ad-hoc builds do not
+3. Verify that the remaining source/licence and release gates are cleared
+   and that the owner's explicit approval covers the release and applicable
+   terms or limitations. The GPLv3+ choice does not itself settle third-party
+   rights or source completeness. Free unsigned/ad-hoc builds do not
    imply paid code-signing or notarization.
 4. Only then merge/tag the exact tested commit and attach the verified
    binaries, sources and checksums to a new GitHub release. The tag must
@@ -86,3 +91,49 @@ Linux requires a compatible host graphics stack; the DEB declares
 runtime-loaded keyboard, X11/Wayland, GL/EGL and GTK tray libraries.
 The AppImage embeds the coherent keyboard and tray-indicator libraries
 but relies on the host's supported graphics driver stack.
+
+### Manual exact-asset staging (no automatic publisher)
+
+The read-only candidate workflow builds and validates artifacts; it must
+never publish itself. After an exact run succeeds and after the component
+source review, use `scripts/prepare-official-release.py` to prepare a local
+directory without mutating GitHub.
+
+1. Save genuine GitHub API JSON for the exact run, latest jobs and artifacts:
+   `/repos/Rocan2007yt/RustySnip/actions/runs/<RUN>`,
+   `.../jobs` and `.../artifacts` respectively. Download each of the
+   six package artifact archives by its numeric ID into `artifact-zips/<ID>.zip`.
+   They are Actions transport ZIPs; the helper extracts their one specific
+   expected inner file. Do not mix runs or rename/recompress contents.
+2. Stage the seven named supplemental source archives and the exact
+   `RustySnip-0.3.1-source-manifest.json` in a separate directory. This is
+   the source/licence review, not a way to label an incomplete audit as
+   complete. The manifest must include release version, source commit, run
+   ID, component source/license inventory, checksum+size for each source
+   archive and review state (approved, unresolved empty, combined Unix
+   GPL-3.0-or-later, original application source MIT). The source access
+   links inside the package notice must identify those exact assets.
+3. Run the staging helper, with the approved full SHA and run ID:
+
+   ```bash
+   python3 scripts/prepare-official-release.py \
+     --version 0.3.1 --commit <FULL_SHA> --run-id <RUN_ID> \
+     --run-json run.json --jobs-json jobs.json --artifacts-json artifacts.json \
+     --artifact-zips artifact-zips --source-assets source-assets \
+     --output exact-release
+   ```
+
+   It refuses unsuccessful/mismatched runs, unexpected installer or
+   source-asset inventory, missing notices, archive/checksum mismatches and
+   overwrite. It creates a separate release manifest, exact six installers,
+   supplemental corresponding-source archives, distribution notice and
+   checksum file. A successful local stage is not publication permission.
+4. Only after source/license and owner release gates are satisfied, verify
+   the remote main SHA and unused v0.3.1 tag/release. Advance main exactly to
+   the validated commit only if authorized and safe (no force), then create
+   that new tag pointing at precisely the validated commit. Create one draft
+   release for that verified tag, attach the staged files, and verify every
+   uploaded byte SHA and public asset name before publishing it. Do not
+   overwrite/remove any prior release or asset. No tag-trigger publisher is
+   available. After publishing, independently verify all six binary URLs,
+   source URLs, notice and checksums from a signed-out client.

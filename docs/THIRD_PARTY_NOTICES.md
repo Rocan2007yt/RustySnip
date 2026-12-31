@@ -2,7 +2,10 @@
 
 RustySnip's own source is distributed under the MIT license (see LICENSE).
 Dependencies and packaged binaries have their own licensing obligations.
-This validation notice is an inventory aid, not a declaration that all
+The Linux/macOS combined binaries are conveyed under GPLv3-or-later;
+Windows does not link the Unix FFmpeg build. See DISTRIBUTION_NOTICE.md
+for source access, platform scope and preservation of the MIT source licence.
+This notice is an inventory aid, not a declaration that all
 distribution requirements are fulfilled.
 
 ## Installer tooling
@@ -19,7 +22,7 @@ distribution requirements are fulfilled.
 - **FFmpeg / ffmpeg-next** (macOS, Linux): RustySnip links the FFmpeg
   libraries directly for H.264/AAC recording and GIF decoding. No external
   `ffmpeg` executable is needed at runtime.
-  The pinned Unix validation library intentionally enables GPLv3-or-later
+  The pinned Unix media library intentionally enables GPLv3-or-later
   and libx264, and excludes libzvbi and other unneeded external codecs.
   Exact source archives, checksums, configure and effective license are
   archived separately; the complete corresponding-source and owner review

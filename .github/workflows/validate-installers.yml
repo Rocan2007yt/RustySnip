@@ -101,6 +101,13 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "NSIS install exit $($p.ExitCode)" }
           if (!(Test-Path $exe) -or !(Test-Path $unins)) { throw 'NSIS installation incomplete' }
           if (!(Test-Path (Join-Path $appdir 'NSIS-COPYING.txt'))) { throw 'Installer licence missing' }
+          if (!(Test-Path (Join-Path $appdir 'DISTRIBUTION_NOTICE.md'))) { throw 'Distribution notice missing' }
+          $notice = Get-Content -LiteralPath (Join-Path $appdir 'DISTRIBUTION_NOTICE.md') -Raw
+          if ($notice -notmatch 'Windows binaries' -or $notice -notmatch 'not the linked Unix FFmpeg/x264 build' -or $notice -notmatch 'releases/tag/v0.3.1') { throw 'Distribution notice missing platform/source scope' }
+          $portable = Get-ChildItem dist/RustySnip-*-portable.zip | Select-Object -First 1
+          Expand-Archive -LiteralPath $portable.FullName -DestinationPath "$env:RUNNER_TEMP/portable-notice" -Force
+          $portableNotice = Join-Path "$env:RUNNER_TEMP/portable-notice" 'RustySnip/DISTRIBUTION_NOTICE.md'
+          if (!(Test-Path -LiteralPath $portableNotice) -or ((Get-FileHash $portableNotice).Hash -ne (Get-FileHash (Join-Path $appdir 'DISTRIBUTION_NOTICE.md')).Hash)) { throw 'Portable distribution notice differs' }
           if ((Get-Item $exe).VersionInfo.FileVersion -notlike "$version*") { throw 'Installed binary version differs' }
           $installed = Get-ItemProperty $key
           if ($installed.DisplayVersion -ne $version -or $installed.Installer -ne 'NSIS') { throw 'Uninstall registry metadata incorrect' }
@@ -195,7 +202,7 @@ jobs:
           bash scripts/collect-validation-notices.sh deb-stage/usr/share/doc/rustysnip target/release/rustysnip
           desktop-file-validate deb-stage/usr/share/applications/rustysnip.desktop
           mkdir -p debian
-          printf 'Source: rustysnip\nMaintainer: ROCANSTUDIO <noreply@github.com>\n\nPackage: rustysnip\nArchitecture: amd64\nDescription: RustySnip validation build\n' > debian/control
+          printf 'Source: rustysnip\nMaintainer: ROCANSTUDIO <noreply@github.com>\n\nPackage: rustysnip\nArchitecture: amd64\nDescription: RustySnip local screen capture\n' > debian/control
           bash scripts/stage-linux-media.sh deb-stage/usr/lib/rustysnip deb-stage/usr/bin/rustysnip '$ORIGIN/../lib/rustysnip'
           media_args=()
           for lib in deb-stage/usr/lib/rustysnip/*.so.*; do
@@ -210,8 +217,8 @@ jobs:
           # These are opened with dlopen by winit/xkbcommon-dl/glutin and
           # tray-icon, so dpkg-shlibdeps cannot see them all in DT_NEEDED.
           deps="$deps, libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxinerama1, libxext6, libxrender1, libxfixes3, libwayland-client0, libwayland-cursor0, libwayland-egl1, libegl1, libgl1, libayatana-appindicator3-1"
-          printf 'Package: rustysnip\nVersion: %s\nArchitecture: amd64\nMaintainer: ROCANSTUDIO <noreply@github.com>\nSection: graphics\nPriority: optional\nDepends: %s, tesseract-ocr-eng, tesseract-ocr-spa\nRecommends: xdg-desktop-portal, libgl1-mesa-dri\nDescription: RustySnip local screen capture validation build\n' "$VERSION" "$deps" > deb-stage/DEBIAN/control
-          dpkg-deb --root-owner-group --build deb-stage "dist/RustySnip-$VERSION-linux-x64-validation.deb"
+          printf 'Package: rustysnip\nVersion: %s\nArchitecture: amd64\nMaintainer: ROCANSTUDIO <noreply@github.com>\nSection: graphics\nPriority: optional\nDepends: %s, tesseract-ocr-eng, tesseract-ocr-spa\nRecommends: xdg-desktop-portal, libgl1-mesa-dri\nDescription: RustySnip local screen capture\n' "$VERSION" "$deps" > deb-stage/DEBIAN/control
+          dpkg-deb --root-owner-group --build deb-stage "dist/RustySnip-$VERSION-linux-x64.deb"
           dpkg-deb --info dist/*.deb
           dpkg-deb --contents dist/*.deb
           test "$(dpkg-deb -f dist/*.deb Architecture)" = amd64
@@ -232,6 +239,8 @@ jobs:
           # Compare resolved canonical paths, never relax the origin check.
           bash scripts/verify-linux-media-closure.sh /usr/bin/rustysnip /usr/lib/rustysnip
           python3 scripts/verify-media-libs.py /usr/lib/rustysnip
+          cmp docs/DISTRIBUTION_NOTICE.md /usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md
+          test -s /usr/share/doc/rustysnip/media-provenance/FFMPEG-COPYING.GPLv3.txt
           bash scripts/smoke-linux.sh /usr/bin/rustysnip
       - uses: actions/upload-artifact@v4
         with:
@@ -262,7 +271,7 @@ jobs:
           curl --fail --location --retry 3 -o /tmp/linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
           echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy-x86_64.AppImage' | sha256sum -c -
           chmod +x /tmp/linuxdeploy-x86_64.AppImage
-          export LDAI_OUTPUT="RustySnip-$VERSION-linux-x64-validation.AppImage"
+          export LDAI_OUTPUT="RustySnip-$VERSION-linux-x64.AppImage"
           libdir=/usr/lib/x86_64-linux-gnu
           # Include the coherent keyboard pair and XCB keyboard extension
           # plus the dynamically loaded GTK tray indicator from this exact
@@ -284,6 +293,8 @@ jobs:
           mv "$LDAI_OUTPUT" dist/
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
           appdir="$RUNNER_TEMP/squashfs-root"
+          cmp docs/DISTRIBUTION_NOTICE.md "$appdir/usr/share/doc/rustysnip/DISTRIBUTION_NOTICE.md"
+          test -s "$appdir/usr/share/doc/rustysnip/media-provenance/FFMPEG-COPYING.GPLv3.txt"
           for lib in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1 libayatana-appindicator3.so.1; do
             test -e "$appdir/usr/lib/$lib"
             readelf -h "$appdir/usr/lib/$lib" | grep 'Machine:.*X86-64'

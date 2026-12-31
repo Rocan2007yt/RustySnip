@@ -12,7 +12,7 @@ if [ "$(uname -s)" = Linux ] && [ -n "${RUSTYSNIP_DLOPEN_LIBS:-}" ]; then
   for library in "${DLOPEN_LIBS[@]}"; do test -e "$library"; done
 fi
 mkdir -p "$DEST"
-cp LICENSE docs/THIRD_PARTY_NOTICES.md docs/RELEASE_SOURCE_COMPLIANCE.md Cargo.lock "$DEST/"
+cp LICENSE docs/DISTRIBUTION_NOTICE.md docs/THIRD_PARTY_NOTICES.md docs/RELEASE_SOURCE_COMPLIANCE.md Cargo.lock "$DEST/"
 if [ -n "${RUSTYSNIP_MEDIA_SOURCE_DIR:-}" ]; then
   mkdir -p "$DEST/media-provenance"
   cp "$RUSTYSNIP_MEDIA_SOURCE_DIR"/*.txt "$RUSTYSNIP_MEDIA_SOURCE_DIR"/FFMPEG-LICENSE.md "$DEST/media-provenance/"

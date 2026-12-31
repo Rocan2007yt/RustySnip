@@ -48,6 +48,7 @@ try {
     Copy-Item -LiteralPath $exe -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $portableStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'docs/DISTRIBUTION_NOTICE.md') -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'docs/THIRD_PARTY_NOTICES.md') -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'Cargo.lock') -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'docs/RELEASE_SOURCE_COMPLIANCE.md') -Destination $portableStage -Force
@@ -62,6 +63,7 @@ try {
     Copy-Item -LiteralPath $exe -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'docs/DISTRIBUTION_NOTICE.md') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'docs/THIRD_PARTY_NOTICES.md') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'Cargo.lock') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'docs/RELEASE_SOURCE_COMPLIANCE.md') -Destination $setupStage -Force

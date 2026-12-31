@@ -143,6 +143,8 @@ if [ -n "${RUSTYSNIP_MEDIA_PREFIX:-}" ]; then
   done < <(find "$APP/Contents/Frameworks" -type f -print0)
 fi
 bash scripts/collect-validation-notices.sh "$APP/Contents/Resources/notices" "$APP/Contents/MacOS/rustysnip" "$APP/Contents/share/tessdata" "$DYLIB_LOG"
+cmp docs/DISTRIBUTION_NOTICE.md "$APP/Contents/Resources/notices/DISTRIBUTION_NOTICE.md"
+test -s "$APP/Contents/Resources/notices/media-provenance/FFMPEG-COPYING.GPLv3.txt"
 rm -f "$DYLIB_LOG"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
@@ -151,7 +153,7 @@ DMG_STAGE="$(mktemp -d)"
 trap 'rm -rf "$DMG_STAGE"' EXIT
 cp -R "$APP" "$DMG_STAGE/"
 ln -s /Applications "$DMG_STAGE/Applications"
-DMG="dist/RustySnip-${VERSION}-macos-${PACKAGE_ARCH}-validation.dmg"
+DMG="dist/RustySnip-${VERSION}-macos-${PACKAGE_ARCH}.dmg"
 for attempt in 1 2 3; do
   if hdiutil create -volname RustySnip -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG"; then break; fi
   rm -f "$DMG"
@@ -160,4 +162,19 @@ for attempt in 1 2 3; do
 done
 hdiutil verify "$DMG"
 test -s "$DMG"
+# Verify the delivered image itself, not just the source bundle directory.
+MOUNT="$(mktemp -d)"
+trap 'hdiutil detach "$MOUNT" >/dev/null 2>&1 || true; rmdir "$MOUNT" 2>/dev/null || true; rm -rf "$DMG_STAGE"' EXIT
+hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
+MOUNT_APP="$MOUNT/RustySnip.app"
+test -x "$MOUNT_APP/Contents/MacOS/rustysnip"
+test "$(lipo -archs "$MOUNT_APP/Contents/MacOS/rustysnip")" = "$EXPECTED_ARCH"
+test "$(plutil -extract CFBundleShortVersionString raw -o - "$MOUNT_APP/Contents/Info.plist")" = "$VERSION"
+codesign --verify --deep --strict --verbose=2 "$MOUNT_APP"
+cmp docs/DISTRIBUTION_NOTICE.md "$MOUNT_APP/Contents/Resources/notices/DISTRIBUTION_NOTICE.md"
+test -s "$MOUNT_APP/Contents/Resources/notices/media-provenance/FFMPEG-COPYING.GPLv3.txt"
+cmp "$APP/Contents/MacOS/rustysnip" "$MOUNT_APP/Contents/MacOS/rustysnip"
+hdiutil detach "$MOUNT"
+rmdir "$MOUNT"
+trap 'rm -rf "$DMG_STAGE"' EXIT
 shasum -a 256 "$DMG"

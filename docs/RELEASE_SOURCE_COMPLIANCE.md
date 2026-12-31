@@ -1,7 +1,9 @@
-# Release-source preparation (not an approval to distribute)
+# Release-source inventory and preparation
 
-The RustySnip source remains under its existing MIT license. Nothing here
-relicenses source code or certifies that a distribution is compliant.
+The RustySnip source remains under its existing MIT license. The owner
+selected GPLv3-or-later distribution of the combined Linux/macOS binaries
+with corresponding source. Nothing here relicenses original source code or
+certifies that a distribution is compliant. See DISTRIBUTION_NOTICE.md.
 Official Linux/macOS binaries link FFmpeg. **Do not publish the new binaries
 until license review, corresponding-source availability and owner approval
 are complete.**
@@ -30,8 +32,7 @@ A GPLv3-compatible route is preferred for evaluation because Tesseract and
 its data are Apache-2.0, compatible with GPLv3 but not GPLv2 according to the
 [Apache Foundation](https://www.apache.org/licenses/GPL-compatibility.html).
 Do not assume all transitive libraries are GPLv3-compatible; check for
-GPL-2.0-only terms and incompatible licenses. Do not select or label a
-combined-binary license without owner approval and completed review.
+GPL-2.0-only terms and incompatible licenses. The selected combined-binary license is GPLv3-or-later; actual distribution still requires completed review and corresponding source.
 Full relevant license texts, copyright notices and corresponding source
 must be available before distribution. See [GNU GPLv3, sections 1, 5 and 6](https://www.gnu.org/licenses/gpl-3.0.html).
 
