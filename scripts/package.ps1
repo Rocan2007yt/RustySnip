@@ -48,6 +48,8 @@ try {
     Copy-Item -LiteralPath $exe -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $portableStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $portableStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'docs/THIRD_PARTY_NOTICES.md') -Destination $portableStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'Cargo.lock') -Destination $portableStage -Force
     $portableZip = Join-Path $dist "RustySnip-$version-portable.zip"
     if (Test-Path -LiteralPath $portableZip) { Remove-Item -LiteralPath $portableZip -Force }
     Compress-Archive -Path (Join-Path $dist 'staging-portable\RustySnip') -DestinationPath $portableZip
@@ -56,6 +58,8 @@ try {
     Copy-Item -LiteralPath $exe -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'docs/THIRD_PARTY_NOTICES.md') -Destination $setupStage -Force
+    Copy-Item -LiteralPath (Join-Path $root 'Cargo.lock') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'scripts\install.ps1') -Destination $setupStage -Force
     Copy-Item -LiteralPath (Join-Path $root 'scripts\uninstall.ps1') -Destination $setupStage -Force
     $setupZip = Join-Path $dist "RustySnip-$version-setup.zip"

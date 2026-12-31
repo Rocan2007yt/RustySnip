@@ -78,7 +78,21 @@ else
   if [ ! -f "$TESSDATA/eng.traineddata" ]; then TESSDATA="$(brew --prefix)/share/tessdata"; fi
 fi
 test -f "$TESSDATA/eng.traineddata"
-cp "$TESSDATA"/*.traineddata "$APP/Contents/share/tessdata/"
+cp "$TESSDATA/eng.traineddata" "$APP/Contents/share/tessdata/"
+if [ -f "$TESSDATA/osd.traineddata" ]; then cp "$TESSDATA/osd.traineddata" "$APP/Contents/share/tessdata/"; fi
+if [ -f "$TESSDATA/spa.traineddata" ]; then
+  cp "$TESSDATA/spa.traineddata" "$APP/Contents/share/tessdata/"
+else
+  # Homebrew's tesseract only includes eng/osd; fetch the one missing
+  # supported language (rather than bundling hundreds of unused models).
+  curl --fail --location --retry 3 -o "$APP/Contents/share/tessdata/spa.traineddata" \
+    https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/spa.traineddata
+  printf '%s  %s\n' 6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464 "$APP/Contents/share/tessdata/spa.traineddata" | shasum -a 256 -c -
+  curl --fail --location --retry 3 -o "$APP/Contents/Resources/TESSDATA_FAST_LICENSE.txt" \
+    https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/LICENSE
+  printf '%s  %s\n' cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 "$APP/Contents/Resources/TESSDATA_FAST_LICENSE.txt" | shasum -a 256 -c -
+fi
+test -s "$APP/Contents/share/tessdata/spa.traineddata"
 # MacPorts binaries can have tight Mach-O header padding. @rpath/ is shorter
 # than /opt/local/lib/, unlike @executable_path/../Frameworks/ (which did not fit).
 BUNDLE_PREFIX='@executable_path/../Frameworks/'
@@ -118,6 +132,7 @@ while IFS= read -r -d '' lib; do
     done < <(printf '%s\n' "$DEPENDENCIES" | awk '{print $1}')
   fi
 done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0)
+bash scripts/collect-validation-notices.sh "$APP/Contents/Resources/notices" "$APP/Contents/MacOS/rustysnip" "$APP/Contents/share/tessdata"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 plutil -lint "$APP/Contents/Info.plist"

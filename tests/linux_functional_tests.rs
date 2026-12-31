@@ -5,7 +5,49 @@ use image::{Rgba, RgbaImage};
 use rustysnip::annotations::{Annotation, rasterize};
 use rustysnip::capture::{RecordingSettings, RegionRecorder, RegionRequest, capture_all_monitors};
 use rustysnip::geometry::{PhysicalPoint, PhysicalRect};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+struct Fixture(Child);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_fixture() -> Fixture {
+    let binary = std::env::var_os("RUSTYSNIP_PATTERN_BIN").expect("path to compiled X11 fixture");
+    let mut fixture = Fixture(
+        Command::new(binary)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start persistent synthetic X11 window"),
+    );
+    let mut line = String::new();
+    BufReader::new(fixture.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .expect("fixture readiness");
+    assert_eq!(line.trim(), "ready");
+    // Its X connection remains alive until the test (including video/GIF)
+    // finishes. xsetroot alone disconnects and the server may reset.
+    fixture
+}
+
+fn assert_color(actual: &[u8], expected: [u8; 3], tolerance: u8) {
+    assert!(
+        actual[..3]
+            .iter()
+            .zip(expected)
+            .all(|(&got, want)| got.abs_diff(want) <= tolerance),
+        "captured pixel {:?}, expected {:?} (tolerance {})",
+        &actual[..3],
+        expected,
+        tolerance
+    );
+}
 
 #[test]
 #[ignore = "requires dedicated synthetic X11 display and OCR data"]
@@ -14,21 +56,14 @@ fn synthetic_capture_ocr_record_gif() {
         std::env::var("RUSTYSNIP_SYNTHETIC_DISPLAY").as_deref() == Ok("1"),
         "run only on a dedicated synthetic display"
     );
-    // Root window of the isolated Xvfb instance, never the user's desktop.
-    let status = std::process::Command::new("xsetroot")
-        .args(["-solid", "#335577"])
-        .status()
-        .unwrap();
-    assert!(status.success());
+    let _fixture = start_fixture();
     let captures = capture_all_monitors().expect("X11 monitor capture");
     let monitor = &captures[0];
-    assert!(monitor.image.width() >= 320 && monitor.image.height() >= 240);
-    let pixel = monitor.image.get_pixel(10, 10).0;
-    assert_eq!(
-        &pixel[..3],
-        &[0x33, 0x55, 0x77],
-        "captured root is synthetic color"
-    );
+    assert!(monitor.image.width() >= 400 && monitor.image.height() >= 300);
+    // Exact color tests on two different patches prove capture contains
+    // the actual synthetic window, not black/empty frames or a known image.
+    assert_color(&monitor.image.get_pixel(80, 80).0, [0x33, 0x55, 0x77], 0);
+    assert_color(&monitor.image.get_pixel(260, 80).0, [0x99, 0x66, 0x33], 0);
     let dir = std::env::temp_dir().join(format!("rustysnip-e2e-{}", std::process::id()));
     let output = dir.join("new-directory").join("synthetic.mp4");
     let saved = rustysnip::storage::save_png(
@@ -137,6 +172,11 @@ fn synthetic_capture_ocr_record_gif() {
     let frames = decoder.into_frames().collect_frames().unwrap();
     assert!(frames.len() >= 12, "expected playable multi-frame GIF");
     assert_eq!(frames[0].buffer().dimensions(), (320, 240));
+    // H.264 YUV420 and GIF quantization can differ slightly from RGB.
+    for frame in [frames.first().unwrap(), frames.last().unwrap()] {
+        assert_color(&frame.buffer().get_pixel(80, 80).0, [0x33, 0x55, 0x77], 20);
+        assert_color(&frame.buffer().get_pixel(260, 80).0, [0x99, 0x66, 0x33], 20);
+    }
     std::fs::remove_dir_all(dir).unwrap();
     eprintln!("synthetic X11 capture, real OCR and 2-second MP4 → GIF passed");
 }

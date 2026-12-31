@@ -38,6 +38,8 @@ Name: "autostart"; Description: "Iniciar RustySnip con Windows"; GroupDescriptio
 Source: "..\dist\staging-setup\rustysnip.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging-setup\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\staging-setup\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\staging-setup\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\staging-setup\Cargo.lock"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"

@@ -108,9 +108,9 @@ pub fn recognize(image: &RgbaImage) -> Result<OcrResultData, OcrError> {
 
     let lang_env = std::env::var("LANG").unwrap_or_default();
     let preferred: Vec<&str> = if lang_env.to_ascii_lowercase().starts_with("es") {
-        vec!["spa", "eng"]
+        vec!["spa+eng", "spa", "eng"]
     } else {
-        vec!["eng"]
+        vec!["eng+spa", "eng", "spa"]
     };
 
     // Datos tessdata: junto al ejecutable (AppDir/tarball) o los del sistema.

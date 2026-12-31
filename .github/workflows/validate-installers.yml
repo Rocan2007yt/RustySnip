@@ -102,7 +102,7 @@ jobs:
             libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev \
             libegl-dev libgl1-mesa-dev libgbm-dev \
             libgtk-3-dev libayatana-appindicator3-dev \
-            libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-spa \
+            libtesseract-dev libleptonica-dev tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
             libspa-0.2-dev libpipewire-0.3-dev libclang-dev llvm xvfb xauth x11-xserver-utils fonts-dejavu-core dpkg-dev desktop-file-utils patchelf libfuse2t64
       - uses: dtolnay/rust-toolchain@stable
       - name: Tests
@@ -114,7 +114,13 @@ jobs:
         env:
           RUSTYSNIP_SYNTHETIC_DISPLAY: '1'
           LANG: C.UTF-8
-        run: xvfb-run -a -s '-screen 0 1024x768x24' cargo test --locked --test linux_functional_tests -- --ignored --nocapture
+          XDG_SESSION_TYPE: x11
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY
+          export RUSTYSNIP_PATTERN_BIN="$RUNNER_TEMP/rustysnip-x11-pattern"
+          cc -std=c11 -Wall -Wextra -Werror tests/fixtures/x11_pattern.c -lX11 -o "$RUSTYSNIP_PATTERN_BIN"
+          xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp -noreset' cargo test --locked --test linux_functional_tests -- --ignored --nocapture
       - name: Package native DEB
         shell: bash
         run: |
@@ -125,6 +131,7 @@ jobs:
           install -m644 installer/rustysnip.desktop deb-stage/usr/share/applications/
           install -m644 assets/iconos/rusty-snip-icon-256.png deb-stage/usr/share/icons/hicolor/256x256/apps/rustysnip.png
           install -m644 README.md LICENSE deb-stage/usr/share/doc/rustysnip/
+          bash scripts/collect-validation-notices.sh deb-stage/usr/share/doc/rustysnip target/release/rustysnip
           desktop-file-validate deb-stage/usr/share/applications/rustysnip.desktop
           mkdir -p debian
           printf 'Source: rustysnip\nMaintainer: ROCANSTUDIO <noreply@github.com>\n\nPackage: rustysnip\nArchitecture: amd64\nDescription: RustySnip validation build\n' > debian/control
@@ -155,7 +162,10 @@ jobs:
           cp README.md LICENSE AppDir/usr/share/doc/rustysnip/
           TESSDATA=$(dirname "$(find /usr/share -name eng.traineddata -print -quit)")
           test -f "$TESSDATA/eng.traineddata"
-          cp "$TESSDATA"/*.traineddata AppDir/usr/share/tessdata/
+          test -f "$TESSDATA/spa.traineddata"
+          cp "$TESSDATA"/{eng,spa}.traineddata AppDir/usr/share/tessdata/
+          if [ -f "$TESSDATA/osd.traineddata" ]; then cp "$TESSDATA/osd.traineddata" AppDir/usr/share/tessdata/; fi
+          bash scripts/collect-validation-notices.sh AppDir/usr/share/doc/rustysnip target/release/rustysnip AppDir/usr/share/tessdata
           curl --fail --location --retry 3 -o /tmp/linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
           echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy-x86_64.AppImage' | sha256sum -c -
           chmod +x /tmp/linuxdeploy-x86_64.AppImage
@@ -163,7 +173,7 @@ jobs:
           /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/rustysnip -d AppDir/usr/share/applications/rustysnip.desktop -i AppDir/usr/share/icons/hicolor/256x256/apps/rustysnip.png --output appimage
           test -s "$LDAI_OUTPUT"
           mv "$LDAI_OUTPUT" dist/
-          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata)
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$LDAI_OUTPUT" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -x squashfs-root/usr/bin/rustysnip && test -f squashfs-root/usr/share/tessdata/eng.traineddata && test -f squashfs-root/usr/share/tessdata/spa.traineddata && test -f squashfs-root/usr/share/doc/rustysnip/THIRD_PARTY_NOTICES.md)
       - name: Smoke AppImage (isolated X11; must stay running)
         timeout-minutes: 2
         run: |
