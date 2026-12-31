@@ -1,0 +1,95 @@
+#!/bin/bash
+# Validation-only native bundle, with runtime dependencies embedded.
+set -euo pipefail
+
+VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+APP="dist/RustySnip.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+cp target/release/rustysnip "$APP/Contents/MacOS/rustysnip"
+chmod +x "$APP/Contents/MacOS/rustysnip"
+test "$(lipo -archs "$APP/Contents/MacOS/rustysnip")" = "$EXPECTED_ARCH"
+MIN_OS=$(vtool -show-build "$APP/Contents/MacOS/rustysnip" | awk '/^[[:space:]]*minos / {print $2; exit}')
+test -n "$MIN_OS"
+
+# Icono .icns desde los PNG del pack (iconutil solo existe en macOS).
+ICONSET="$(mktemp -d)/rusty-snip.iconset"
+mkdir -p "$ICONSET"
+cp assets/iconos/rusty-snip-icon-16.png   "$ICONSET/icon_16x16.png"
+cp assets/iconos/rusty-snip-icon-32.png   "$ICONSET/icon_16x16@2x.png"
+cp assets/iconos/rusty-snip-icon-32.png   "$ICONSET/icon_32x32.png"
+cp assets/iconos/rusty-snip-icon-64.png   "$ICONSET/icon_32x32@2x.png"
+cp assets/iconos/rusty-snip-icon-128.png  "$ICONSET/icon_128x128.png"
+cp assets/iconos/rusty-snip-icon-256.png  "$ICONSET/icon_128x128@2x.png"
+cp assets/iconos/rusty-snip-icon-256.png  "$ICONSET/icon_256x256.png"
+cp assets/iconos/rusty-snip-icon-512.png  "$ICONSET/icon_256x256@2x.png"
+cp assets/iconos/rusty-snip-icon-512.png  "$ICONSET/icon_512x512.png"
+cp assets/iconos/rusty-snip-icon-1024.png "$ICONSET/icon_512x512@2x.png"
+iconutil -c icns -o "$APP/Contents/Resources/rustysnip.icns" "$ICONSET"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>RustySnip</string>
+    <key>CFBundleDisplayName</key>
+    <string>RustySnip</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.rustysnip.app</string>
+    <key>CFBundleVersion</key>
+    <string>${VERSION}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleExecutable</key>
+    <string>rustysnip</string>
+    <key>CFBundleIconFile</key>
+    <string>rustysnip.icns</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>${MIN_OS}</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>RustySnip necesita acceso al micrófono para grabar audio.</string>
+    <key>NSScreenCaptureDescription</key>
+    <string>RustySnip necesita el permiso de grabación de pantalla para capturar y grabar tu pantalla.</string>
+</dict>
+</plist>
+PLIST
+
+# Bundle dynamic libraries and OCR data for clean machines.
+mkdir -p "$APP/Contents/share/tessdata"
+TESSDATA="$(brew --prefix tesseract)/share/tessdata"
+if [ ! -f "$TESSDATA/eng.traineddata" ]; then TESSDATA="$(brew --prefix)/share/tessdata"; fi
+test -f "$TESSDATA/eng.traineddata"
+cp "$TESSDATA"/*.traineddata "$APP/Contents/share/tessdata/"
+dylibbundler -od -b -x "$APP/Contents/MacOS/rustysnip" -d "$APP/Contents/Frameworks/" -p @executable_path/../Frameworks/
+while IFS= read -r -d '' lib; do
+  if otool -L "$lib" | tail -n +2 | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/|/private/|/Users/)'; then
+    echo "Unbundled dependency: $lib" >&2
+    exit 1
+  fi
+done < <(find "$APP/Contents/MacOS" "$APP/Contents/Frameworks" -type f -print0)
+codesign --force --deep -s - "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
+plutil -lint "$APP/Contents/Info.plist"
+DMG_STAGE="$(mktemp -d)"
+trap 'rm -rf "$DMG_STAGE"' EXIT
+cp -R "$APP" "$DMG_STAGE/"
+ln -s /Applications "$DMG_STAGE/Applications"
+DMG="dist/RustySnip-${VERSION}-macos-${PACKAGE_ARCH}-validation.dmg"
+for attempt in 1 2 3; do
+  if hdiutil create -volname RustySnip -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG"; then break; fi
+  rm -f "$DMG"
+  if [ "$attempt" -eq 3 ]; then exit 1; fi
+  sleep 10
+done
+hdiutil verify "$DMG"
+test -s "$DMG"
+shasum -a 256 "$DMG"
