@@ -20,6 +20,8 @@ def load(name):
 
 codec = load("libavcodec")
 fmt = load("libavformat")
+for name in ("libavutil", "libswscale", "libswresample", "libx264"):
+    load(name)
 def string_function(lib, name):
     fun = getattr(lib, name)
     fun.argtypes = []

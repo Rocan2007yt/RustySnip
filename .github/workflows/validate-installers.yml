@@ -37,15 +37,23 @@ jobs:
             'https://pilotfiber.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip',
             'https://deac-ams.dl.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
           )
+          # PowerShell Invoke-WebRequest was served a different (HTML)
+          # payload. curl.exe is the same verified transport used by both
+          # successful RustyCalculator Windows NSIS validations.
+          $PSNativeCommandUseErrorActionPreference = $false
           $verified = $false
           foreach ($url in $urls) {
-            try {
-              Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 90
-              if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -eq $sha) {
+            curl.exe --fail --location --retry 2 --max-time 120 --output $zip $url
+            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $zip)) {
+              $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -eq $sha) {
                 $verified = $true
                 break
               }
-            } catch { Write-Host "NSIS mirror failed: $url" }
+              Write-Host "NSIS mirror hash mismatch: $actual ($url)"
+            } else {
+              Write-Host "NSIS mirror download failed: $url"
+            }
             Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
           }
           if (-not $verified) { throw 'NSIS archive download/checksum failed' }
@@ -220,10 +228,9 @@ jobs:
           trap 'sudo apt-get remove -y rustysnip' EXIT
           test "$(dpkg-query -W -f='${Version}' rustysnip)" = "$VERSION"
           unset LD_LIBRARY_PATH
-          ldd /usr/bin/rustysnip > "$RUNNER_TEMP/installed-deb.ldd"
-          grep -E 'libavcodec\.so\.[0-9]+ => /usr/lib/rustysnip/' "$RUNNER_TEMP/installed-deb.ldd"
-          grep -E 'libx264\.so\.[0-9]+ => /usr/lib/rustysnip/' "$RUNNER_TEMP/installed-deb.ldd"
-          if grep -Eiq 'libzvbi|libx265|not found' "$RUNNER_TEMP/installed-deb.ldd"; then exit 1; fi
+          # The loader preserves /usr/bin/../lib in its printed path.
+          # Compare resolved canonical paths, never relax the origin check.
+          bash scripts/verify-linux-media-closure.sh /usr/bin/rustysnip /usr/lib/rustysnip
           python3 scripts/verify-media-libs.py /usr/lib/rustysnip
           bash scripts/smoke-linux.sh /usr/bin/rustysnip
       - uses: actions/upload-artifact@v4
@@ -286,10 +293,7 @@ jobs:
           done
           grep -F "libxkbcommon.so.0 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
           grep -F "libxcb-xkb.so.1 => $appdir/usr/lib/" "$RUNNER_TEMP/libxkbcommon-x11.so.0.ldd"
-          LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$appdir/usr/bin/rustysnip" > "$RUNNER_TEMP/appimage-media.ldd"
-          grep -F "=> $appdir/usr/lib/libavcodec.so." "$RUNNER_TEMP/appimage-media.ldd"
-          grep -F "=> $appdir/usr/lib/libx264.so." "$RUNNER_TEMP/appimage-media.ldd"
-          if grep -Eiq 'libzvbi|libx265|not found' "$RUNNER_TEMP/appimage-media.ldd"; then exit 1; fi
+          LD_LIBRARY_PATH="$appdir/usr/lib" bash scripts/verify-linux-media-closure.sh "$appdir/usr/bin/rustysnip" "$appdir/usr/lib"
           LD_LIBRARY_PATH="$appdir/usr/lib" python3 scripts/verify-media-libs.py "$appdir/usr/lib"
       - name: Smoke the actual AppImage settings window
         timeout-minutes: 3
